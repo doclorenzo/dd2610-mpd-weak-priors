@@ -157,7 +157,7 @@ class PlanningMetricsCalculator:
             ).squeeze()
 
         # Variance of waypoints on valid trajectories
-        if q_trajs_valid.shape[0] > 1:
+        if q_trajs_valid is not None and q_trajs_valid.shape[0] > 1:  # fix: crashed with no valid trajs
             metrics.trajs_valid.diversity = to_numpy(
                 compute_trajectory_diversity(q_trajs_valid, self.planning_task.robot)
             ).squeeze()

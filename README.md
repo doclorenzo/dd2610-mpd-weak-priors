@@ -62,11 +62,29 @@ needs the Panda dataset: run it on the cluster with the full archive.
 | E3 | B-spline vs. waypoint representation | Sec. IV-F, Figs. 12–14 | `mpd` with `model_selection` = `bspline` vs. `waypoints` |
 | E4 | MPD with weak diffusion priors (extension) | Jia et al. 2026 | to be implemented in `mpd/inference/` |
 
-Upstream runs the full E1–E3 grid with `launch_inference-experiments.py`: 100 validation start/goal contexts per
-task, 100 trajectories per context, with and without extra obstacles. Metrics (success rate, fraction of valid
-trajectories, diversity, smoothness, path length, inference time) are computed by `mpd/metrics/metrics.py` and saved in
-`results_single_plan-*.pt`. The authors' plotting scripts are not released, so the aggregation into the paper's tables and
-figures lives in `experiments/`.
+All E1–E3 runs go through our launcher, which reuses upstream's `scripts/inference/inference.py` and the grid of
+`launch_inference-experiments.py` (100 validation start/goal contexts per task, 100 trajectories per context, with and
+without extra obstacles). Metrics (success rate, fraction of valid trajectories, path length, smoothness, diversity,
+inference time) come from `mpd/metrics/metrics.py`. The authors' plotting scripts are not released, so
+`experiments/aggregate_results.py` builds the tables.
+
+```bash
+source setup/env.sh
+# quick check (CPU is fine): EnvSimple2D, MPD only, 2 contexts x 10 samples
+python experiments/launch_inference.py --tasks simple2d --planners mpd --representations bspline \
+    --extra-objects false --n-contexts 2 --n-samples 10 --device cpu
+# E1-E3 with the released 2D models, as in the paper (GPU)
+python experiments/launch_inference.py --tasks simple2d narrow2d planar2link
+python experiments/aggregate_results.py results/<inference_e1_e3_TIMESTAMP> --csv results/e1_e3.csv
+
+# train the 2D models from scratch with the released models' hyperparameters (GPU)
+python experiments/launch_train.py --tasks simple2d --models ddpm_bspline --num-train-steps 2000   # speed test
+python experiments/launch_train.py --tasks simple2d narrow2d planar2link
+```
+
+`launch_inference.py --cfg-dir` takes a folder of inference configs, so the same grid runs on our own models.
+Upstream trains the 2D models for 2M steps each, which is likely more than the 15 GPU-hours of the proposal: measure the
+speed first and reduce `--num-train-steps` if needed.
 
 Tasks (proposal Sec. 2.2): `EnvSimple2D-RobotPointMass2D`, `EnvNarrowPassageDense2D-RobotPointMass2D`,
 `EnvPlanar2Link-RobotPlanar2Link` (trained from scratch), plus `EnvSpheres3D-RobotPanda` or
@@ -75,8 +93,8 @@ Tasks (proposal Sec. 2.2): `EnvSimple2D-RobotPointMass2D`, `EnvNarrowPassageDens
 ### Order of work
 
 1. Run inference with the released 2D models and check that the metrics match the paper (E1–E3 with pretrained models).
-2. Train the 2D models from scratch (`scripts/train/train.py`, settings from `launch_train_diffusion_models-v00.py` and
-   `launch_train_cvae_models-v00.py`), then rerun E1–E3 with our models.
+2. Train the 2D models from scratch with `experiments/launch_train.py` (same hyperparameters as the released models),
+   then rerun E1–E3 with our models.
 3. Regenerate at least one 2D dataset with `scripts/generate_data/` (OMPL RRT-Connect) and compare.
 4. E4: weak priors.
 
