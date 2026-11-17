@@ -1,0 +1,13 @@
+[submodule "mpd-splines-public/deps/experiment_launcher"]
+	path = mpd-splines-public/deps/experiment_launcher
+	url = https://git.ias.informatik.tu-darmstadt.de/common/experiment_launcher.git
+[submodule "mpd-splines-public/deps/pybullet_ompl"]
+	path = mpd-splines-public/deps/pybullet_ompl
+	url = https://github.com/joaoamcarvalho/pybullet_ompl.git
+	ignore = untracked
+[submodule "mpd-splines-public/deps/theseus"]
+	path = mpd-splines-public/deps/theseus
+	url = https://github.com/facebookresearch/theseus.git
+[submodule "third_party/weak-diffusion-priors"]
+	path = third_party/weak-diffusion-priors
+	url = https://github.com/jjia131/weak-diffusion-priors-inverse-problem.git

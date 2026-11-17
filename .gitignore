@@ -1,0 +1,19 @@
+# data, models and results (too large for git; see setup/download_data.sh)
+/data/
+mpd-splines-public/data_trajectories
+mpd-splines-public/data_trained_models
+results/
+logs/
+*.log
+
+# third-party binaries / builds fetched by setup/setup_env.sh
+mpd-splines-public/deps/isaacgym/
+mpd-splines-public/deps/*.tar.gz
+
+# python / editors
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+.vscode/
+.idea/
