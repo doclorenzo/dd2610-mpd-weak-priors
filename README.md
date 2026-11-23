@@ -39,6 +39,14 @@ it with a RAM-aware number of jobs (upstream's `make -j 32` runs out of memory o
 
 The editable pip installs record absolute paths: if you move the repo folder, re-run `bash setup/setup_env.sh`.
 
+If the network drops during the last step, upstream's `pip install --upgrade numpy networkx` fails without stopping the
+script and networkx stays at 2.2, which does not import with numpy 1.24 (`check_install.py` reports it). Fix:
+`pip install --upgrade networkx` (pip then warns that urdfpy wants networkx 2.2; upstream has the same conflict).
+
+**No NVIDIA GPU is needed for inference.** The launchers use `cuda:0` when an NVIDIA driver is installed and the CPU
+otherwise (override with `--device`). Isaac Gym only imports on CPU (it prints a `libcuda.so.1` error, which is
+harmless). Its physics evaluation is off in our launchers.
+
 ## Data and pretrained models
 
 The authors release one archive (`data_public.tar.gz`, 21 GB compressed) with the trajectory datasets of all tasks and
@@ -70,21 +78,36 @@ inference time) come from `mpd/metrics/metrics.py`. The authors' plotting script
 
 ```bash
 source setup/env.sh
-# quick check (CPU is fine): EnvSimple2D, MPD only, 2 contexts x 10 samples
+# quick check (~10 s): EnvSimple2D, MPD only, 2 contexts x 10 samples
 python experiments/launch_inference.py --tasks simple2d --planners mpd --representations bspline \
-    --extra-objects false --n-contexts 2 --n-samples 10 --device cpu
-# E1-E3 with the released 2D models, as in the paper (GPU)
+    --extra-objects false --n-contexts 2 --n-samples 10
+# E1-E3 with the released 2D models, as in the paper: 42 runs x 100 contexts x 100 samples
 python experiments/launch_inference.py --tasks simple2d narrow2d planar2link
 python experiments/aggregate_results.py results/<inference_e1_e3_TIMESTAMP> --csv results/e1_e3.csv
 
 # train the 2D models from scratch with the released models' hyperparameters (GPU)
 python experiments/launch_train.py --tasks simple2d --models ddpm_bspline --num-train-steps 2000   # speed test
 python experiments/launch_train.py --tasks simple2d narrow2d planar2link
+# E1-E3 with our models: --models-dir takes the results folder of launch_train.py
+python experiments/launch_inference.py --tasks simple2d narrow2d planar2link \
+    --models-dir results/<train_2d_TIMESTAMP> --exp-name inference_e1_e3_ours
 ```
 
-`launch_inference.py --cfg-dir` takes a folder of inference configs, so the same grid runs on our own models.
-Upstream trains the 2D models for 2M steps each, which is likely more than the 15 GPU-hours of the proposal: measure the
-speed first and reduce `--num-train-steps` if needed.
+`experiment_launcher` catches the exception of a failed run and moves on. At the end, both launchers check that every
+run finished (inference: one `results_single_plan-*.pt` per context; training: the final checkpoint). They list the
+runs that did not finish and exit with code 1. Search the log for `Experiment failed` to find the traceback.
+
+Measured on a 12-thread laptop CPU (no GPU):
+
+| Run | Time |
+| --- | --- |
+| inference, 1 context x 100 samples (MPD, 2D) | ~1 s (+ ~4 s startup per run) |
+| E1–E3 with the released 2D models (42 runs) | ~1–2 h |
+| training, diffusion model (2D) | ~9 steps/s, i.e. ~60 h for the 2M steps of the released models |
+
+Training from scratch therefore needs a GPU (the paper reports ~12 h per 2D model on an RTX 3090 for 2M steps). That is
+likely more than the 15 GPU-hours of the proposal: measure the speed first and reduce `--num-train-steps` if needed.
+The `time` column of the tables is CPU time when run on a CPU, so it is not comparable with the paper.
 
 Tasks (proposal Sec. 2.2): `EnvSimple2D-RobotPointMass2D`, `EnvNarrowPassageDense2D-RobotPointMass2D`,
 `EnvPlanar2Link-RobotPlanar2Link` (trained from scratch), plus `EnvSpheres3D-RobotPanda` or
@@ -97,6 +120,19 @@ Tasks (proposal Sec. 2.2): `EnvSimple2D-RobotPointMass2D`, `EnvNarrowPassageDens
    then rerun E1–E3 with our models.
 3. Regenerate at least one 2D dataset with `scripts/generate_data/` (OMPL RRT-Connect) and compare.
 4. E4: weak priors.
+
+### Our changes to the upstream code
+
+Upstream only ran on GPUs and only ever evaluated the CVAE at inference time. The fixes below make inference and
+training work on a CPU-only machine. On a GPU they change nothing.
+
+| File | Change |
+| --- | --- |
+| `mpd/models/diffusion_models/diffusion_model_base.py` | `MyDataParallel.forward` calls the wrapped network directly when it is not on the device `DataParallel` expects. The released checkpoints are pickled with `device_ids=[0]` and crashed on CPU. |
+| `mpd/inference/inference.py` | After loading a checkpoint, set the device of the pickled `tensor_args` (CVAE latent sampling) to the inference device. |
+| `mpd/models/cvae/cvae.py` | `CVAEModel.run_inference` returns the extra chain dimension only with `return_chain=True`, like the diffusion model. This fixes the crash of CVAE training in the training summary. |
+| `mpd/metrics/metrics.py` | Do not crash when no trajectory is valid. |
+| `scripts/inference/cfgs/*.yaml` | Model paths use `${MPD_DIR}` instead of the authors' home folder. |
 
 ## Citation
 

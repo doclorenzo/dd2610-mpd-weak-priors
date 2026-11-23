@@ -41,6 +41,14 @@ class MyDataParallel(nn.DataParallel):
         except AttributeError:
             return getattr(self.module, name)
 
+    def forward(self, *inputs, **kwargs):
+        # fix (dd2610): the released checkpoints are pickled with device_ids=[0], so DataParallel requires cuda:0
+        # even after torch.load(..., map_location="cpu"). Call the wrapped module directly when it is not on the
+        # device DataParallel expects (CPU-only machine, or model moved to another GPU).
+        if not self.device_ids or next(self.module.parameters()).device != self.src_device_obj:
+            return self.module(*inputs, **kwargs)
+        return super().forward(*inputs, **kwargs)
+
 
 class GaussianDiffusionModel(nn.Module, ABC):
 

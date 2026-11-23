@@ -11,8 +11,8 @@ Examples (after `source setup/env.sh`):
   # all 2D models
   python experiments/launch_train.py --tasks simple2d narrow2d planar2link
 
-When done, point a copy of the inference configs at the new model folders (they print at the end) and run
-experiments/launch_inference.py with --cfg-dir.
+When done, run E1-E3 on the new models with
+  python experiments/launch_inference.py --models-dir results/<train_2d_TIMESTAMP>
 """
 import argparse
 import os
@@ -20,6 +20,8 @@ import sys
 from pathlib import Path
 
 import yaml
+
+from launch_utils import default_device, experiment_dir, report_failures
 
 REPO_DIR = Path(__file__).resolve().parents[1]
 MPD_DIR = REPO_DIR / "mpd-splines-public"
@@ -40,7 +42,7 @@ MODELS = {"ddpm_bspline": "model_dir_ddpm_bspline", "ddpm_waypoints": "model_dir
           "cvae_bspline": "model_dir_cvae_bspline"}
 # arguments that describe where/how the released run was executed, not the model
 DROP = {"results_dir", "seed", "device", "tensor_args", "wandb_mode", "wandb_entity", "wandb_project",
-        "wandb_run_name", "wandb_group", "debug", "reload_data"}
+        "wandb_run_name", "wandb_group", "debug", "reload_data", "git_hash", "git_url"}
 
 
 def main():
@@ -50,7 +52,7 @@ def main():
     p.add_argument("--num-train-steps", type=int, default=None, help="default: same as the released model")
     p.add_argument("--n-seeds", type=int, default=1)
     p.add_argument("--n-parallel", type=int, default=1, help="trainings run in parallel (e.g. on one GPU)")
-    p.add_argument("--device", default="cuda:0")
+    p.add_argument("--device", default=default_device(), help="default: cuda:0 if there is an NVIDIA GPU, else cpu")
     p.add_argument("--wandb-mode", default="disabled", choices=["online", "offline", "disabled"])
     p.add_argument("--exp-name", default="train_2d")
     p.add_argument("--dry-run", action="store_true")
@@ -71,6 +73,7 @@ def main():
         base_dir=str(REPO_DIR / "results"), use_timestamp=True,
     )
 
+    expected = []  # (results folder, number of training steps) of each training run
     for task in args.tasks:
         cfg = yaml.safe_load(open(CFG_DIR / TASKS[task]))
         for model in args.models:
@@ -82,10 +85,13 @@ def main():
             params = {k: v for k, v in released.items() if k not in DROP}
             if args.num_train_steps is not None:
                 params["num_train_steps"] = args.num_train_steps
+            exp_keys = dict(dataset_subdir__=params.pop("dataset_subdir"),
+                            generative_model_class__=params.pop("generative_model_class"),
+                            parametric_trajectory_class__=params.pop("parametric_trajectory_class"))
+            for seed in range(args.n_seeds):
+                expected.append((experiment_dir(launcher.log_dir(local), seed, **exp_keys), params["num_train_steps"]))
             launcher.add_experiment(
-                dataset_subdir__=params.pop("dataset_subdir"),
-                generative_model_class__=params.pop("generative_model_class"),
-                parametric_trajectory_class__=params.pop("parametric_trajectory_class"),
+                **exp_keys,
                 **params,
                 device=args.device,
                 debug=False,
@@ -97,6 +103,15 @@ def main():
 
     print(f"results -> {launcher.log_dir(local)}")
     launcher.run(local, test=args.dry_run, sequential=args.n_parallel == 1)
+
+    if local and not args.dry_run:
+        # the trainer saves checkpoints/model__iter_<num_train_steps>.pth when it finishes
+        failed = [str(d) for d, n in expected if not (d / "checkpoints" / f"model__iter_{n:06d}.pth").exists()]
+        code = report_failures(failed, len(expected), "trainings")
+        print("model folders (point model_dir_* of a copy of the inference configs here):")
+        for d, _ in expected:
+            print(f"  {d}")
+        sys.exit(code)
 
 
 if __name__ == "__main__":

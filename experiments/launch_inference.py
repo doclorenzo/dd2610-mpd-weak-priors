@@ -6,10 +6,12 @@ Adapted from mpd-splines-public/scripts/inference/launch_inference-experiments.p
   * results go to <repo>/results/<exp name>_<timestamp>/...
 
 Examples (after `source setup/env.sh`):
-  # quick check on CPU: 2 contexts, 10 samples, MPD only, EnvSimple2D
-  python experiments/launch_inference.py --tasks simple2d --planners mpd --n-contexts 2 --n-samples 10 --device cpu
+  # quick check: 2 contexts, 10 samples, MPD only, EnvSimple2D (device: cuda:0 if available, else cpu)
+  python experiments/launch_inference.py --tasks simple2d --planners mpd --n-contexts 2 --n-samples 10
   # E1 + E2 + E3 on the three 2D tasks, as in the paper (100 contexts x 100 samples)
   python experiments/launch_inference.py --tasks simple2d narrow2d planar2link
+  # the same with the models trained by experiments/launch_train.py
+  python experiments/launch_inference.py --models-dir results/<train_2d_TIMESTAMP>
 """
 import argparse
 import os
@@ -19,6 +21,8 @@ from itertools import product
 from pathlib import Path
 
 import yaml
+
+from launch_utils import default_device, experiment_dir, report_failures
 
 REPO_DIR = Path(__file__).resolve().parents[1]
 MPD_DIR = REPO_DIR / "mpd-splines-public"
@@ -38,6 +42,12 @@ TASKS = {
 # E1: all of them. E2: mpd vs diffusion_prior_then_guide. E3: mpd with bspline vs waypoints.
 NON_DIFFUSION_PLANNERS = ["cvae", "gp_prior_then_guide", "cvae_prior_then_guide"]
 DIFFUSION_PLANNERS = ["diffusion_prior", "diffusion_prior_then_guide", "mpd"]
+# model keys of the inference configs -> (generative_model_class, parametric_trajectory_class) in launch_train.py
+MODEL_KEYS = {
+    "model_dir_ddpm_bspline": ("GaussianDiffusionModel", "ParametricTrajectoryBspline"),
+    "model_dir_ddpm_waypoints": ("GaussianDiffusionModel", "ParametricTrajectoryWaypoints"),
+    "model_dir_cvae_bspline": ("CVAEModel", "ParametricTrajectoryBspline"),
+}
 
 
 def main():
@@ -49,14 +59,21 @@ def main():
                    help="waypoints is only run for the mpd planner (E3), as upstream")
     p.add_argument("--extra-objects", nargs="+", default=["false", "true"], choices=["false", "true"])
     p.add_argument("--cfg-dir", default=str(INFERENCE_DIR / "cfgs"), help="folder with the base inference configs")
+    p.add_argument("--models-dir", default=None,
+                   help="results folder of experiments/launch_train.py: use the models trained there instead of the "
+                        "released ones (default: released models)")
+    p.add_argument("--models-seed", type=int, default=0, help="training seed of the models in --models-dir")
     p.add_argument("--n-contexts", type=int, default=100, help="start/goal pairs from the validation set")
     p.add_argument("--n-samples", type=int, default=100, help="trajectories sampled per context")
     p.add_argument("--n-parallel", type=int, default=1, help="experiments run in parallel")
-    p.add_argument("--device", default="cuda:0")
+    p.add_argument("--device", default=default_device(), help="default: cuda:0 if there is an NVIDIA GPU, else cpu")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--exp-name", default="inference_e1_e3")
     p.add_argument("--dry-run", action="store_true", help="only print the experiments")
     args = p.parse_args()
+    # relative paths are given from the current folder, but we chdir to INFERENCE_DIR below
+    args.cfg_dir = str(Path(args.cfg_dir).resolve())
+    args.models_dir = str(Path(args.models_dir).resolve()) if args.models_dir else None
 
     # inference.py is imported as a module by the launcher and uses relative paths -> run from its folder
     os.chdir(INFERENCE_DIR)
@@ -79,17 +96,28 @@ def main():
     tmp_cfg_dir.mkdir(parents=True)
 
     exp_id = 0
+    expected = []  # result folders of the experiments
     for task, extra, planner, rep in product(args.tasks, args.extra_objects, args.planners, args.representations):
         if rep == "waypoints" and planner != "mpd":
             continue
         cfg_file, extra_env = TASKS[task]
         with open(Path(args.cfg_dir) / cfg_file) as fp:
             cfg = yaml.safe_load(fp)
-        for k in ["model_dir_ddpm_bspline", "model_dir_cvae_bspline", "model_dir_ddpm_waypoints"]:
+        for k in MODEL_KEYS:
             if cfg.get(k):
                 cfg[k] = os.path.expandvars(cfg[k])
         with open(Path(cfg["model_dir_ddpm_bspline"]) / "args.yaml") as fp:
             dataset_subdir = yaml.safe_load(fp)["dataset_subdir"]
+        if args.models_dir:
+            for k, (gen_cls, traj_cls) in MODEL_KEYS.items():
+                d = experiment_dir(args.models_dir, args.models_seed, dataset_subdir__=dataset_subdir,
+                                   generative_model_class__=gen_cls, parametric_trajectory_class__=traj_cls)
+                cfg[k] = str(d) if (d / "args.yaml").exists() else None
+        # the cvae planners load the CVAE, all the others the diffusion model (GP prior: for the data normalization)
+        needed = f"model_dir_{'cvae' if 'cvae' in planner else 'ddpm'}_{rep}"
+        if not cfg.get(needed):
+            sys.exit(f"{task} / {planner} / {rep}: no model for {needed}"
+                     + (f" in {args.models_dir}" if args.models_dir else f" in {cfg_file}"))
 
         cfg["env_id_replace"] = extra_env if extra == "true" else None
         cfg["model_selection"] = rep
@@ -105,11 +133,11 @@ def main():
         with open(cfg_path, "w") as fp:
             yaml.dump(cfg, fp)
 
+        exp_keys = dict(dataset_subdir__=dataset_subdir, extra_objects__=extra == "true", planner_alg__=planner,
+                        model_selection__=rep)
+        expected.append(experiment_dir(launcher.log_dir(local), args.seed, **exp_keys))
         launcher.add_experiment(
-            dataset_subdir__=dataset_subdir,
-            extra_objects__=extra == "true",
-            planner_alg__=planner,
-            model_selection__=rep,
+            **exp_keys,
             cfg_inference_path=str(cfg_path),
             selection_start_goal="validation",
             n_start_goal_states=args.n_contexts,
@@ -130,6 +158,11 @@ def main():
 
     print(f"{exp_id} experiments -> {launcher.log_dir(local)}")
     launcher.run(local, test=args.dry_run, sequential=args.n_parallel == 1)
+
+    if local and not args.dry_run:
+        # one results_single_plan-XXX.pt per start/goal context
+        failed = [str(d) for d in expected if len(list(d.glob("results_single_plan-*.pt"))) < args.n_contexts]
+        sys.exit(report_failures(failed, len(expected), "experiments"))
 
 
 if __name__ == "__main__":

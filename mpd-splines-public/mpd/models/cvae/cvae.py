@@ -229,6 +229,10 @@ class CVAEModel(nn.Module):
         z_sample = torch.randn((n_samples, self.latent_dim), **self.tensor_args)
         x_sample = self.decoder(z_sample, c_emb)
         x_sample = x_sample.contiguous()
+        # fix (dd2610): like GaussianDiffusionModel.run_inference, return the "chain" only when asked for it.
+        # Upstream always returned the chain, which crashed the training summary (it expects n_samples x ...).
+        if not (return_chain or return_chain_x_recon):
+            return x_sample  # [n_samples x horizon x state_dim]
         return x_sample[None, ...]  # [1 x n_samples x horizon x state_dim], dummy dimension to match diffusion step
 
     # ------------------------------------------ warmup ------------------------------------------#

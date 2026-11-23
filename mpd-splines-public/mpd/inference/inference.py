@@ -320,6 +320,11 @@ class GenerativeOptimizationPlanner:
             args_inference.model_dir, "checkpoints", f'{"ema_" if args_train["use_ema"] else ""}model_current.pth'
         )
         self.model = torch.load(model_path, map_location=tensor_args["device"])
+        # fix (dd2610): map_location moves the weights but not the pickled `tensor_args` (e.g. of the CVAE, used
+        # to sample the latent), which still say cuda -> crash on a CPU-only machine or another GPU.
+        for m in self.model.modules():
+            if isinstance(getattr(m, "tensor_args", None), dict):
+                m.tensor_args = {**m.tensor_args, "device": tensor_args["device"]}
         self.model.eval()
         freeze_torch_model_params(self.model)
 
