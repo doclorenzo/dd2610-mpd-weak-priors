@@ -1,4 +1,4 @@
-"""Run the E1-E3 inference grid of Carvalho et al. (T-RO 2025) on one machine (or SLURM if `sbatch` exists).
+"""Run the E1-E3 inference grid of Carvalho et al. (T-RO 2025) on this machine (or as SLURM jobs with --slurm).
 
 Adapted from mpd-splines-public/scripts/inference/launch_inference-experiments.py:
   * choose tasks, planners, number of contexts/samples and device from the command line
@@ -15,14 +15,13 @@ Examples (after `source setup/env.sh`):
 """
 import argparse
 import os
-import shutil
 import sys
 from itertools import product
 from pathlib import Path
 
 import yaml
 
-from launch_utils import default_device, experiment_dir, report_failures
+from launch_utils import add_slurm_arg, default_device, experiment_dir, report_failures, single_thread_on_cpu
 
 REPO_DIR = Path(__file__).resolve().parents[1]
 MPD_DIR = REPO_DIR / "mpd-splines-public"
@@ -48,6 +47,28 @@ MODEL_KEYS = {
     "model_dir_ddpm_waypoints": ("GaussianDiffusionModel", "ParametricTrajectoryWaypoints"),
     "model_dir_cvae_bspline": ("CVAEModel", "ParametricTrajectoryBspline"),
 }
+# arguments of scripts/inference/inference.py that are the same for all runs: no rendering, no Isaac Gym
+FIXED_RUN_ARGS = dict(
+    debug=False,
+    save_results_single_plan_low_mem=True,
+    render_joint_space_time_iters=False,
+    render_joint_space_env_iters=False,
+    render_env_robot_opt_iters=False,
+    render_env_robot_trajectories=False,
+    render_pybullet=False,
+    draw_collision_spheres=False,
+    run_evaluation_issac_gym=False,
+    render_isaacgym_viewer=False,
+    render_isaacgym_movie=False,
+)
+# settings of upstream's launch_inference-experiments.py for the paper's runs
+FIXED_CFG = dict(
+    diffusion_sampling_method="ddim",
+    n_diffusion_steps_without_noise=0,
+    phase_time_class="PhaseTimeLinear",
+    project_gradient_hierarchy=False,
+    trajectory_duration=10.0,
+)
 
 
 def main():
@@ -70,18 +91,19 @@ def main():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--exp-name", default="inference_e1_e3")
     p.add_argument("--dry-run", action="store_true", help="only print the experiments")
+    add_slurm_arg(p)
     args = p.parse_args()
     # relative paths are given from the current folder, but we chdir to INFERENCE_DIR below
     args.cfg_dir = str(Path(args.cfg_dir).resolve())
     args.models_dir = str(Path(args.models_dir).resolve()) if args.models_dir else None
+    single_thread_on_cpu(args.device)
 
     # inference.py is imported as a module by the launcher and uses relative paths -> run from its folder
     os.chdir(INFERENCE_DIR)
     sys.path.insert(0, str(INFERENCE_DIR))
     from experiment_launcher import Launcher
-    from experiment_launcher.utils import is_local
 
-    local = is_local()
+    local = not args.slurm
     launcher = Launcher(
         exp_name=args.exp_name, exp_file="inference", n_seeds=1, start_seed=args.seed,
         n_exps_in_parallel=args.n_parallel, n_cores=6 * args.n_parallel, memory_per_core=22000 // 6,
@@ -91,9 +113,9 @@ def main():
         base_dir=str(REPO_DIR / "results"), use_timestamp=True,
     )
 
-    tmp_cfg_dir = Path(INFERENCE_DIR) / "cfgs" / "tmp"
-    shutil.rmtree(tmp_cfg_dir, ignore_errors=True)
-    tmp_cfg_dir.mkdir(parents=True)
+    # the config of every run, in this launch's results folder (unique, so parallel launches do not clash)
+    run_cfg_dir = Path(launcher.log_dir(local)) / "cfgs"
+    run_cfg_dir.mkdir(parents=True, exist_ok=True)
 
     exp_id = 0
     expected = []  # result folders of the experiments
@@ -122,14 +144,10 @@ def main():
         cfg["env_id_replace"] = extra_env if extra == "true" else None
         cfg["model_selection"] = rep
         cfg["planner_alg"] = planner
-        cfg["diffusion_sampling_method"] = "ddim"
-        cfg["n_diffusion_steps_without_noise"] = 0
-        cfg["phase_time_class"] = "PhaseTimeLinear"
-        cfg["project_gradient_hierarchy"] = False
-        cfg["trajectory_duration"] = 10.0
+        cfg.update(FIXED_CFG)
         cfg["n_trajectory_samples"] = args.n_samples
 
-        cfg_path = tmp_cfg_dir / f"{Path(cfg_file).stem}-{exp_id:04d}.yaml"
+        cfg_path = run_cfg_dir / f"{Path(cfg_file).stem}-{exp_id:04d}.yaml"
         with open(cfg_path, "w") as fp:
             yaml.dump(cfg, fp)
 
@@ -142,17 +160,7 @@ def main():
             selection_start_goal="validation",
             n_start_goal_states=args.n_contexts,
             device=args.device,
-            debug=False,
-            save_results_single_plan_low_mem=True,
-            render_joint_space_time_iters=False,
-            render_joint_space_env_iters=False,
-            render_env_robot_opt_iters=False,
-            render_env_robot_trajectories=False,
-            render_pybullet=False,
-            draw_collision_spheres=False,
-            run_evaluation_issac_gym=False,
-            render_isaacgym_viewer=False,
-            render_isaacgym_movie=False,
+            **FIXED_RUN_ARGS,
         )
         exp_id += 1
 

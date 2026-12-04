@@ -1,5 +1,6 @@
 """Helpers shared by the launchers in experiments/."""
 import ctypes
+import os
 from pathlib import Path
 
 
@@ -14,6 +15,25 @@ def default_device():
         return "cuda:0"
     except OSError:
         return "cpu"
+
+
+def add_slurm_arg(parser):
+    """--slurm: submit the runs as SLURM jobs. experiment_launcher would do that automatically wherever `sbatch` exists,
+    i.e. on every node of a SLURM cluster, also inside a GPU job, with settings that do not fit every cluster
+    (partition 'gpu', conda in ~/miniconda3 or ~/anaconda3). So by default we run here, one run after the other."""
+    parser.add_argument("--slurm", action="store_true",
+                        help="submit every run as a SLURM job through experiment_launcher (partition 'gpu', needs conda "
+                             "in ~/miniconda3 or ~/anaconda3; no failure check at the end). Default: run here (one "
+                             "after the other, or --n-parallel at a time), e.g. inside your own GPU job")
+
+
+def single_thread_on_cpu(device):
+    """Use one CPU thread for inference on the CPU, unless OMP_NUM_THREADS is set. The networks and batches are small,
+    so threading overhead dominates: on a 12-thread laptop one thread was ~1.3x faster for MPD and ~1.5x for noise_opt.
+    Must be called before torch is imported."""
+    if device == "cpu":
+        os.environ.setdefault("OMP_NUM_THREADS", "1")
+        os.environ.setdefault("MKL_NUM_THREADS", os.environ["OMP_NUM_THREADS"])
 
 
 def experiment_dir(log_dir, seed, **exp):

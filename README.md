@@ -18,6 +18,7 @@ Lorenzo Manno, Laura Mª Quirós. Project proposal: [docs/proposal_group75.pdf](
 | `experiments/` | Our experiment configs, launchers and result aggregation for E1–E4. |
 | `data/` | Datasets and pretrained models (git-ignored, created by `setup/download_data.sh`). |
 | `docs/` | Proposal and notes. |
+| `E4.md` | E4 (weak priors) in short: what it is about and how to run it. |
 
 ## Setup
 
@@ -68,7 +69,7 @@ needs the Panda dataset: run it on the cluster with the full archive.
 | E1 | MPD vs. baselines (CVAE, diffusion prior, GP prior + cost, CVAE prior + cost), training env and extra obstacles | Sec. IV-D, Fig. 6 | `planner_alg` in `cvae`, `diffusion_prior`, `gp_prior_then_guide`, `cvae_prior_then_guide`, `mpd`; `env_id_replace` = `Env*ExtraObjectsV00` for the extra obstacles |
 | E2 | MPD vs. sampling the prior and then optimizing the cost | Sec. IV-E, Fig. 11 | `mpd` vs. `diffusion_prior_then_guide` |
 | E3 | B-spline vs. waypoint representation | Sec. IV-F, Figs. 12–14 | `mpd` with `model_selection` = `bspline` vs. `waypoints` |
-| E4 | MPD with weak diffusion priors (extension) | Jia et al. 2026 | to be implemented in `mpd/inference/` |
+| E4 | MPD with weak diffusion priors (extension) | Jia et al. 2026 | new `planner_alg` = `noise_opt` (`mpd/inference/noise_optimization.py`), cross-map priors and few DDIM steps; see [E4](#e4-weak-diffusion-priors) |
 
 All E1–E3 runs go through our launcher, which reuses upstream's `scripts/inference/inference.py` and the grid of
 `launch_inference-experiments.py` (100 validation start/goal contexts per task, 100 trajectories per context, with and
@@ -97,6 +98,11 @@ python experiments/launch_inference.py --tasks simple2d narrow2d planar2link \
 run finished (inference: one `results_single_plan-*.pt` per context; training: the final checkpoint). They list the
 runs that did not finish and exit with code 1. Search the log for `Experiment failed` to find the traceback.
 
+The launchers run everything on the machine they are started on, one run after the other (`--n-parallel` for more at a
+time): on a cluster, start them inside a GPU job. `--slurm` instead submits every run as its own SLURM job through
+`experiment_launcher` (it assumes a partition `gpu` and conda in `~/miniconda3` or `~/anaconda3`, and skips the final
+check). Without our default, `experiment_launcher` would submit SLURM jobs wherever `sbatch` exists.
+
 Measured on a 12-thread laptop CPU (no GPU):
 
 | Run | Time |
@@ -113,6 +119,59 @@ Tasks (proposal Sec. 2.2): `EnvSimple2D-RobotPointMass2D`, `EnvNarrowPassageDens
 `EnvPlanar2Link-RobotPlanar2Link` (trained from scratch), plus `EnvSpheres3D-RobotPanda` or
 `EnvWarehouse-RobotPanda` (released model only).
 
+### E4: weak diffusion priors
+
+Short version: [E4.md](E4.md).
+
+Jia et al. call a diffusion prior weak when its generator uses very few denoising steps (1–4) or when it was trained on
+a different distribution, and show that optimizing the generator's initial noise still solves inverse problems well.
+E4 tests both kinds of weakness on the 2D point-mass maps:
+
+- **`planner_alg: noise_opt`**: our implementation of their method for MPD's costs
+  ([noise_optimization.py](mpd-splines-public/mpd/inference/noise_optimization.py)). The prior is the deterministic
+  K-step DDIM generator G (η = 0, MPD's time steps). Starting from 100 noises x_T, Adam minimizes the MPD cost
+  (collision, joint limits, velocity, acceleration) of G(x_T). The gradient is MPD's cost gradient backpropagated
+  through G, and x_T is kept on the sphere of radius √d. Their repository has no license, so no code is copied.
+- Maps: EnvSimple2D and EnvNarrowPassageDense2D (same robot, so their models can be swapped). The NarrowPassage model
+  has 24 learnable control points, so E4 uses an extra EnvSimple2D model trained with 24 (`launch_train.py
+  --control-points 24`): the two models then differ only in the map they were trained on.
+- **`--part cross_map`** (weak = other map, 18 runs): each map with its own model and with the other map's model, with
+  and without extra obstacles, at MPD's 15 steps: `diffusion_prior`, `diffusion_prior_then_guide`, `mpd`.
+- **`--part few_steps`** (weak = 4 steps, 6 runs): each map's own model with extra obstacles and 4 DDIM steps:
+  `diffusion_prior`, `mpd` with cost guidance in the last 2 of the 4 steps, and `noise_opt` through the 4-step
+  generator.
+- **`--part cross_map_few_steps`** (weak = both, 6 runs): the other map's model, extra obstacles, 4 steps, same planners
+  as `few_steps`.
+- `noise_opt` runs only with 4 steps, as in Jia et al.: each iteration backpropagates through all the steps, so 15
+  steps would cost ~4x more.
+
+All runs on a map use the same start/goal contexts, from the validation set of the model E4 uses for that map
+([e4_contexts.py](experiments/e4_contexts.py) writes them to `<results>/contexts/`, and the inference script reads them
+from there). For EnvNarrowPassageDense2D (released model) they are exactly the contexts of the E1 runs (same seed), so
+the runs E1 already contains (that model on its own map at 15 steps) are skipped and taken from the E1 tables
+(`--keep-e1-duplicates` runs them anyway). For EnvSimple2D they come from the 24-control-point model's own validation
+set (the train/validation split is random), so they differ from E1's, and all EnvSimple2D references are run in E4.
+
+```bash
+bash experiments/run_e4.sh   # cluster: trains the 24-control-point EnvSimple2D model, then the three parts
+# or step by step (pass the 24-control-point model to every part)
+python experiments/launch_train.py --tasks simple2d --models ddpm_bspline --control-points 24 \
+    --exp-name train_e4_simple2d_24
+M=results/<train_e4_simple2d_24_TIMESTAMP>/<...>/0
+python experiments/launch_e4.py --part cross_map --model-dir simple2d=$M
+python experiments/launch_e4.py --part few_steps --model-dir simple2d=$M
+python experiments/launch_e4.py --part cross_map_few_steps --model-dir simple2d=$M
+# tables: task = map planned on, prior = map the model was trained on (and its learnable control points)
+python experiments/aggregate_results.py results/<e4_..._TIMESTAMP>
+```
+
+`launch_e4.py --help` lists all options: maps, priors, planners, number of steps and of guided steps, noise
+optimization iterations (100), learning rate (0.2) and selection (`best`: the lowest-cost iterate of each sample,
+because planning has no hold-out measurements for early stopping). A first test on 4 EnvSimple2D contexts with extra
+obstacles and 4 steps gave 0% valid trajectories for the prior alone, 38% for MPD, 58% for `noise_opt` (50 iterations)
+and 80% for MPD with 15 steps. Noise optimization costs one forward and backward pass of G per iteration
+(~50 s per context on the laptop CPU), so run E4 on a GPU.
+
 ### Order of work
 
 1. Run inference with the released 2D models and check that the metrics match the paper (E1–E3 with pretrained models).
@@ -123,8 +182,8 @@ Tasks (proposal Sec. 2.2): `EnvSimple2D-RobotPointMass2D`, `EnvNarrowPassageDens
 
 ### Our changes to the upstream code
 
-Upstream only ran on GPUs and only ever evaluated the CVAE at inference time. The fixes below make inference and
-training work on a CPU-only machine. On a GPU they change nothing.
+Upstream only ran on GPUs and only ever evaluated the CVAE at inference time. The fixes below (all rows but the last)
+make inference and training work on a CPU-only machine. On a GPU they change nothing. The last row is our E4 planner.
 
 | File | Change |
 | --- | --- |
@@ -133,6 +192,10 @@ training work on a CPU-only machine. On a GPU they change nothing.
 | `mpd/models/cvae/cvae.py` | `CVAEModel.run_inference` returns the extra chain dimension only with `return_chain=True`, like the diffusion model. This fixes the crash of CVAE training in the training summary. |
 | `mpd/metrics/metrics.py` | Do not crash when no trajectory is valid. |
 | `scripts/inference/cfgs/*.yaml` | Model paths use `${MPD_DIR}` instead of the authors' home folder. |
+| `mpd/inference/noise_optimization.py` (new), `mpd/inference/inference.py` | E4: `planner_alg: noise_opt`, options in the `noise_opt` section of the inference config. |
+
+Our launchers run inference with one CPU thread when there is no GPU (set `OMP_NUM_THREADS` to override): with these
+small networks threading overhead dominates, and one thread was ~1.3–1.5x faster on a 12-thread laptop.
 
 ## Citation
 
