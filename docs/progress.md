@@ -6,22 +6,23 @@ All runs below were done on the cluster box `jovyan@jupyter-lmqc`, repo `/home/j
 H100 MIG `1g.20gb` slice**, training from scratch. Nothing was trained or evaluated on a laptop; the surfaced numbers come
 from the cluster and the raw outputs are in that repo's `results/` (git-ignored — this file is the index to them).
 
-**Slice time used so far: ≈23 GPU-h**, counted by batch, with no ceiling applied:
+**Slice time used so far: ≈19.7 GPU-h**, counted by batch, with no ceiling applied:
 
 | What | ≈ h | Basis |
 | --- | --- | --- |
 | `ddpm_bspline` × 3, 600k (§3.2) | 4.7 | measured: checkpoint cadence 21:06 → 01:45 |
 | `cvae_bspline` × 3, 600k (§3.2b) | 5.2 | measured: started 21:49, finished ≈5.2 h later |
-| `ddpm_waypoints` × 3, 600k (§3.2c) | 9.0 | estimated from the measured ≈18.5 steps/s per process |
+| `ddpm_waypoints` × 3, 600k (§3.2c) | 5.4 | measured: `iter_000000` 21:07:03 → `iter_600000` 02:30:50 |
 | 2k-step sizing run, six in parallel (§3.2b) | 0.1 | measured |
 | smoke / pre-flight inference, FK probe and detach A/B (§3.1, §3.2b, §3.4c) | 0.5 | estimated: ~30 short runs |
 | released grid, 42 configurations (§3.3) | 0.6 | measured: 10:46 → 11:22 |
+| released `planar2link` guided rows re-run at `n=100`, 7 configurations (§3.3) | 0.2 | estimated: ≈2.5 min per 100-context run |
 | own-model grid, 36 configurations (§3.4) | 0.6 | measured: 18:23 → 19:00 |
 | allocator-tuned retry, 14 configurations (§3.4b) | 0.3 | estimated: one process at a time |
 | n=100 grid, first attempt — 30 configurations then OOM (§3.4c) | 1.0 | estimated: ~31 configurations × ~100 s |
 | n=100 grid, 14 single-process relaunches (§3.4c) | 0.8 | measured: 12:03 → 12:49 |
 | E3 waypoint grid, 6 configurations (§3.2c) | 0.3 | estimated |
-| **total** | **≈23** | |
+| **total** | **≈19.7** | |
 
 Idle time between batches is not counted; the estimates are the batches whose start and end were not logged.
 
@@ -46,7 +47,7 @@ Legend: ✅ done · 🟡 partial / needs a decision · ⬜ not started · ⛔ bl
 ## 2. What has been trained
 
 Three training batches, three tasks in parallel on the single MIG slice, **600k steps = 30 % of the paper's 2M** (the
-reduction is deliberate — 2M steps would be ≈16 h per model at the measured ≈35 steps/s — and it is applied equally to all
+reduction is deliberate — 2M steps would be ≈16–18 h per model at the measured ≈31–35 steps/s — and it is applied equally to all
 nine 2D models, so the comparison stays fair).
 
 ```
@@ -243,9 +244,10 @@ model folder (`mpd/utils/loaders.py:168`).
 ### 3.2c Training `ddpm_waypoints` at 600k (E3 own-model arm, matched steps)
 
 Originally planned at 150k for budget reasons; **raised to 600k by decision**, which is what makes E3 a matched-step
-comparison instead of a trend at unequal steps (§4.3). Cost, stated plainly: the waypoint models train at ≈18.5 steps/s
-each with three in parallel, so 600k × 3 is **≈9 h of wall clock** — the largest single item in the ledger at the top of
-this file.
+comparison instead of a trend at unequal steps (§4.3). Cost, measured: **5 h 24 min of wall clock** — `iter_000000` at
+21:07:03 and `iter_600000` at 02:30:50 on 2026-12-07, the three tasks finishing within 4 min of each other, i.e. ≈31
+steps/s per process and 50k per ≈26 min. (The ≈18.5 steps/s this file used to quote belongs to the *six*-in-parallel sizing
+run of §3.2b and never held for a three-way launch; it made the batch look twice as expensive as it was.)
 
 ```bash
 nohup env CUDA_VISIBLE_DEVICES=0 PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128 \
@@ -304,7 +306,10 @@ Result: **ok=36, fail=6, 4140/4200 plans**. The six failures are all `planar2lin
 
 and all die identically with `torch.cuda.OutOfMemoryError` at `PLANNING 91/100`
 (`20.00 MiB … 19.62 GiB total, 16.6 GiB already allocated, 18.88 GiB reserved` → ~2.25 GiB of fragmentation, memory
-accumulating across contexts). Those six rows are therefore `n=90`, not `n=100`. Two remedies are queued (§5).
+accumulating across contexts). Those six rows were therefore `n=90` at the time. They were re-run one process each on
+2026-12-07 (six `EXIT=0 saved=100`) and merged into `results/e1_e3_released_n100.csv`, so the released table now quotes
+42 rows at `n=100` throughout (§4.1); `results/e1_e3_released.csv` stays as the record of the original run, truncated rows
+included.
 
 ### 3.4 Inference grid, our models — first attempt (**36 configurations**, superseded by §3.4c)
 
@@ -573,7 +578,8 @@ env (base `/opt/conda` Python 3.11 has no `dotmap`).
 Columns are the ones `aggregate_results.py` emits: `success` (per context: 1 if **at least one** of the 100 samples is
 collision-free and within joint/velocity/acceleration limits — `tasks.py:434`), `valid` (mean fraction of the 100
 samples that are valid — `tasks.py:418`), plus path length, smoothness, diversity (Vendi) and time on the valid ones.
-Full tables: `results/e1_e3_released.csv`.
+Full tables: `results/e1_e3_released_n100.csv` — 42 rows, every one at `n=100`, after the six `planar2link` guided rows
+stopped at 90 contexts in the first run and were re-run (§3.3); `results/e1_e3_released.csv` is that truncated first run.
 
 **Anchor against the paper.** Sec. IV-D reports `EnvNarrowPassageDense2D`, Dprior: 95 % → 8 % when extra objects are
 added. We get **0.95 → 0.08**. That is the one 2D number the paper prints, and it reproduces exactly.
@@ -650,9 +656,10 @@ Nine 600k models (`ddpm_bspline`, `cvae_bspline`, `ddpm_waypoints` × 3 tasks) o
 number, `EnvNarrowPassageDense2D` Dprior **95 % → 8 %** with extra objects, comes out **1.00 → 0.09** (valid 0.238 → 0.242
 and 0.004 → 0.006) — the same collapse to near-zero validity. Elsewhere: `narrow2d`+extra `mpd` valid 0.299 → 0.297;
 `narrow2d`+extra `diffusion_prior_then_guide` 0.567 → 0.539; `simple2d`+extra `cvae` / `diffusion_prior` success 0.19 / 0.20
-→ 0.18 / 0.27; `planar2link` `gp_prior_then_guide` success / valid / path / diversity 0.46 / 0.303 / 4.08 / 16.3 →
-0.45 / 0.303 / 4.098 / 16.308. Both published oddities reappear under independently trained weights, so they are
-properties of the planner and the environment, not of a particular trained model.
+→ 0.18 / 0.27; `planar2link` `gp_prior_then_guide` success / valid / path / smoothness / diversity 0.45 / 0.303 / 4.10 /
+21.04 / 16.31 → 0.450 / 0.303 / 4.098 / 21.040 / 16.308, i.e. identical to three decimals in every column. Both published
+oddities — modest success at a diversity several times the other planners', and validity pinned at ≈0.30 — reappear under
+independently trained weights, so they are properties of the planner and the environment, not of a particular trained model.
 
 **Two readings stay as they are.** (i) `diffusion_prior_then_guide` beats `mpd` on `valid` in 5 of 6 settings (only
 `simple2d`+extra goes the other way, 0.640 vs 0.702), and `cvae_prior_then_guide` beats it on both `narrow2d` settings
@@ -660,9 +667,10 @@ properties of the planner and the environment, not of a particular trained model
 MPD's diversity-seeking sampling trades away), not truncation. (ii) `planar2link` costs 1.2–1.7 s per context against
 0.07–0.17 s elsewhere, because its 2-link collision checks dominate, not the sampler.
 
-**What still differs from the released side:** our models are 600k steps against 2M, and six released `planar2link` guided
-rows are `n=90` (§4.1). The equal-`n` diff against `results/e1_e3_released.csv` was computed once on the pre-retry table
-(§3.4a) and should be re-run on this CSV before the numbers go into the report.
+**What still differs from the released side:** only the training budget — our models are 600k steps against the paper's
+2M. Both tables are 42 rows at `n=100` (§3.3, §3.4c). The equal-`n` diff has now been run on the two 100-context tables
+(§5.1): 42 shared keys, `valid` mean |Δ| 0.014 with 39/42 rows within 0.05, `success` mean |Δ| 0.012 — the same grid on the
+same contexts, so the only difference left is 600k against the paper's 2M.
 
 ### 4.3 E3: B-spline vs waypoints, both at 600k
 
@@ -690,9 +698,10 @@ three tasks.
 
 1. `narrow2d`, extra objects: `diffusion_prior_then_guide` valid **0.567 > mpd 0.299**. Real in our table; needs to be
    reported as-is (and explained, not dropped).
-2. `planar2link`, `gp_prior_then_guide`: success 0.46, path length 4.08, diversity 16.3 — looks degenerate. Inspect a few
-   plans before it goes into a figure.
-3. The six `n=90` rows: state the reduced `n` in the table footnote rather than silently averaging over 90 contexts.
+2. `planar2link`, `gp_prior_then_guide`: success 0.45, path length 4.10, diversity 16.3 — looks degenerate, and our 600k
+   models land on the same three numbers. Inspect a few plans before it goes into a figure.
+3. Equal `n`: both tables are 42 rows at `n=100`, so any delta that goes into the report must be computed between
+   `results/e1_e3_released_n100.csv` and `results/e1_e3_ours_merged_n100.csv`, not from the pre-retry diff in §3.4a.
 
 ---
 
@@ -700,23 +709,36 @@ three tasks.
 
 1. **Own-model grid — ✅ closed 2026-12-07** (§3.4c): `results/e1_e3_ours_merged_n100.csv`, **42/42 configurations, every
    row `n=100`**, from nine 600k models. The truncations of §3.4/§3.4b and the missing waypoint rows no longer exist in our
-   table. One sub-step is still outstanding: the equal-`n` diff against `results/e1_e3_released.csv`, last computed on the
-   pre-retry CSV (§3.4a) — re-run it on the merged CSV before the numbers go into the report.
+   table. **Equal-`n` diff — ✅ closed**: `results/e1_e3_released_n100.csv` against the merged CSV gives **42 shared keys, 0
+   released-only, 0 ours-only**, so the grid and the contexts match exactly and the only difference left is the training
+   budget. Per row: `success` identical in 25/42, mean |Δ| 0.012 (median 0.000, max 0.08); `valid` identical in 9/42, within
+   0.02 in 31/42 and within 0.05 in 39/42, mean |Δ| 0.014 (median 0.006, max 0.082) and unbiased — 14 rows higher, 19 lower,
+   9 equal, mean signed Δ −0.003. Per-task `valid` MAE: `narrow2d` 0.007, `planar2link` 0.015, `simple2d` 0.019. Three rows
+   move by ≥0.05 on `valid`: `planar2link`+extra `cvae_prior_then_guide` 0.791 → 0.733, and `mpd`+waypoints on `simple2d`
+   0.848 → 0.766 (no extra) and 0.616 → 0.557 (extra) — the waypoint model is where 600k against 2M shows most. The five
+   `success` gaps ≥0.05 are all *up* on our side and all on the ungated prior samplers (`cvae`, `diffusion_prior`), where
+   `success` = "at least one of the 100 samples is valid" is a threshold statistic on a steep part of the curve: at `valid`
+   ≈0.23 it is already ≈1.00 by chance (0.91 → 0.99, 0.95 → 1.00) and at `valid` ≈0.02 it sits near zero (0.02 → 0.07,
+   0.20 → 0.27), with the fifth, `planar2link`+extra `diffusion_prior`, moving 0.84 → 0.91 at `valid` 0.46. Not a quality
+   difference — which is why the report quotes `valid`. Nothing in §4 changes: §4.3 compares our two arms to each other and
+   the 95 % → 8 % anchor is untouched.
 2. **`ddpm_waypoints` × 3 — ✅ closed 2026-12-07** (§3.2c): trained at **600k**, not 150k, so all nine 2D models sit at the
-   same step count and E3's own-model arm is a matched-step comparison (§4.3) rather than a trend. Cost: ≈9 h of wall
-   clock at the measured ≈18.5 steps/s per process — the largest single item in the ledger at the top of this file.
+   same step count and E3's own-model arm is a matched-step comparison (§4.3) rather than a trend. Cost: 5 h 24 min of wall
+   clock, measured from the checkpoint ladder (§3.2c) — ≈31 steps/s per process, the largest single item in the ledger at
+   the top of this file, just ahead of the CVAE batch's 5.2 h.
 3. **OOM rows — ✅ closed 2026-12-07.** None of our rows is truncated any more: the configuration that died at 52 contexts
    inside the shared process reaches 100 alone (§3.4c), so the whole fragmentation family of §3.4/§3.4b is historical and
-   the allocator knob needs no further work. The six *released* `planar2link` guided rows stay at `n=90` and are quoted
-   with that footnote rather than re-run — they are a released-model artifact, and the same six settings are `n=100` on our
-   side. The test below stays on record if a like-for-like released table is wanted later:
+   the allocator knob needs no further work. The six *released* `planar2link` guided rows that stopped at 90 contexts were
+   then re-run the same way, one process each: **six `EXIT=0 saved=100`**, merged into
+   `results/e1_e3_released_n100.csv`. The probe that settled it:
    ```bash
    PYTORCH_CUDA_ALLOC_CONF=garbage_collection_threshold:0.6,max_split_size_mb:64 python experiments/launch_inference.py \
        --tasks planar2link --planners cvae_prior_then_guide --representations bspline \
        --extra-objects false --exp-name iso_rel_fix
    find results -path '*iso_rel_fix*' -name 'results_single_plan-*.pt' | wc -l   # 100 ⇒ fix works
    ```
-   100 ⇒ rerun those six; 90 ⇒ keep the `n=90` footnotes. Not needed for E1–E3: the own-model arm is complete at `n=100`.
+   It printed 100, which is why the six were re-run. **Both tables are now 42 rows at `n=100`** — no truncation footnote
+   applies anywhere, and nothing about E1–E3 depends on it.
 4. **§2.3 — ✅ closed**: one 2D dataset regenerated with OMPL RRT-Connect (`scripts/generate_data/`), 10 000 trajectories,
    compared against the released one (path length 1.279 ± 0.634 vs 1.286 ± 0.665). A data-fidelity check only: every
    training run above used the released datasets, so no result depends on it.

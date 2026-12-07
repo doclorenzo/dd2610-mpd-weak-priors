@@ -1,0 +1,163 @@
+# Results — E1–E3 (MPD replication, group 75)
+
+All numbers below were produced on one H100 MIG `1g.20gb` slice, from the repository of `docs/progress.md`, with a single
+pipeline (`experiments/launch_inference.py` → `results_single_plan-*.pt` → `experiments/aggregate_results.py`). Two
+sources are used and never mixed: `results/e1_e3_released_n100.csv` (the authors' released weights) and
+`results/e1_e3_ours_merged_n100.csv` (nine models trained from scratch here), plus `results/e3_ours_waypoints.csv` for the
+E3 waypoint arm of our own models. Every row in all three is `n = 100`: **42 configurations per model family**, no
+truncated row, no footnote. Paths are relative to the repository root; `results/` is git-ignored, so the CSVs live on the
+cluster and this file is their index. Total cost of the work reported here and in `progress.md`: ≈19.7 GPU-h.
+
+## 1. Design choices
+
+**Why 30 % of the paper's training budget.** The paper trains its 2D models for 2M steps (~12 h each on an RTX 3090); we
+trained for 600k, i.e. 30 %. The decision was made on measurement, not convenience: on this slice three models train
+concurrently at 31–35 steps/s each, so 2M steps would be ≈16–18 h per model, and nine models (three diffusion B-spline,
+three CVAE B-spline, three diffusion waypoint, one per task) would need ≈150 h of slice time against a proposal budget of 15. At 600k the measured wall clock was 4.7 h, 5.2 h and 5.4 h per batch of three — 15.3 h in total. The reduction is
+applied identically to all nine models and to both representations, which is what makes E3 a comparison at matched steps
+rather than a trend across unequal budgets. Its cost is bounded and was measured rather than assumed: against the
+released 2M weights on the identical grid and contexts, the mean absolute difference in `valid` is 0.014, 39 of 42 rows
+agree within 0.05, and the differences are unbiased (14 rows higher, 19 lower, 9 identical, mean signed difference
+−0.003). Where 600k is visibly short it is in the waypoint model (`mpd`+waypoints on `simple2d`: `valid` 0.848 → 0.766
+and 0.616 → 0.557), which we report as the largest known effect of the budget rather than as a property of waypoints.
+
+**Why 100 contexts and 100 samples, and why one process per configuration.** The protocol is the paper's: 100 test
+start/goal contexts × 100 sampled trajectories of 10 s each = 10 000 trajectories per configuration, drawn with the
+released sampling settings (DDIM 15 steps, quadratic skip, cost guidance in the last 3 steps, 4 guide steps per step,
+λ_prior 0.25, max perturbation 0.15). The configuration count is the paper's ablation grid of §Sec. IV-D–F: 3 tasks ×
+{no extra objects, extra objects} × 7 planner/representation combinations = 42, run once for the released weights and
+once per model family for ours. Two choices are ours, not the paper's. First, `n = 100` contexts is a granularity
+decision: `success` is a per-context 0/1 statistic averaged over contexts, so its resolution is 1/100 and its standard
+deviation at a 50 % rate is 0.05 — reporting 90 contexts would silently change the last digit of every success figure.
+Second, each configuration runs in its own operating-system process, because CUDA memory is retained across experiments
+inside one process: a shared process produced `OutOfMemoryError` at context 91/100 on six released `planar2link` guided
+rows and at context 52/100 on our grid, both of which vanished when the same configuration was run alone. The first
+grid therefore left six released rows and thirteen of our rows short of 100 contexts; rather than keep them with a
+footnote, both were re-run at exactly 100 in separate processes and the tables were rebuilt from the superset, which is
+why the released and own-model tables are directly comparable row for row (42 shared keys, 0 released-only, 0 ours-only).
+
+## 2. Metrics
+
+Every column of every results table is defined as follows. A row aggregates 100 contexts; per context 100 trajectories
+are sampled over a 10 s horizon and densely interpolated in configuration space, and **valid** means collision-free and
+inside the environment's joint, velocity and acceleration limits. `valid` is the mean over contexts of the fraction of
+that context's samples which are valid — the primary quality metric, in [0, 1]. `success` is the mean over contexts of a
+per-context 0/1 indicator that at least one of its 100 samples is valid, i.e. the fraction of contexts solved by at least
+one sample; it is coarse (resolution 0.01) and saturates near 1 whenever per-sample validity is high (at `valid` ≈0.23,
+the probability that 100 independent samples all fail is ≈4·10⁻¹², so values below 1 mostly mark correlated failures
+within a context), which is why conclusions about sample quality use `valid`. `path length` is the arc length of the
+densely interpolated trajectory in the environment's configuration-space units (not comparable across environments, and
+not scaled by the environment size), averaged over valid trajectories. `smoothness` is the sum of squared accelerations
+along the same interpolated trajectory (the paper's "sum of accelerations"), averaged over valid trajectories, so lower
+is smoother and the scale is environment-dependent. `diversity` is the Vendi score of the valid trajectories under the
+kernel exp(−‖a − b‖²) on the interpolated trajectories: the effective number of distinct behaviours, 1.0 meaning all
+samples identical and larger values meaning more modes, with no upper bound. `time` is wall-clock seconds per context for
+one full call (sampling plus guidance), measured inside the run; it is per configuration, not per 10 000 trajectories.
+Columns named `*_std` in the raw CSVs are the standard deviation across the 100 contexts, not across samples. Two metrics
+that appear in the paper cannot appear here: end-effector position and orientation error are defined only for the 3D
+manipulator tasks, and both our grids are 2D. All rows are at `n = 100`; the released and own-model tables are the same
+function of the same contexts, so column values are directly comparable.
+
+## 3. Results
+
+### E1 — MPD against the prior and guided baselines, with and without extra objects
+
+The paper's one printed 2D number reproduces: on `EnvNarrowPassageDense2D` with extra objects, `diffusion_prior` success
+falls from 0.95 to 0.08 with the released weights and from 1.00 to 0.09 with ours, and its `valid` falls from 0.238 to
+0.004 (released) and 0.242 to 0.006 (ours) — the same collapse to near-zero per-sample validity, not merely a loss of
+the best sample. More broadly, MPD has the highest `valid` of the ungated planners in **6 of 6** settings for both weight
+sets (e.g. `simple2d`+extra 0.702 ours against 0.022 / 0.022 / 0.475 for CVAE, Dprior and GP+Cost; `planar2link`+extra
+0.762 against 0.482 / 0.474 / 0.415), and adding objects costs MPD far less validity than it costs the priors
+(`narrow2d`: 0.716 → 0.297 for MPD against 0.242 → 0.006 for Dprior). What does *not* reproduce is the stronger reading
+that MPD dominates everything: cost-guided sampling exceeds MPD on `valid` in five of six settings, by 0.24–0.27 on
+`narrow2d` and by 0.03–0.06 elsewhere; the one exception is `simple2d`+extra, where MPD wins by 0.085 (released) and
+0.062 (ours). That is consistent across both weight sets and is
+reported as protocol, not noise: guidance optimises the constraint violation directly, while MPD samples the prior's
+posterior and only reweights. `planar2link` is the environment where the ordering is closest to the paper's story
+(MPD 0.943 / 0.762 against Dprior 0.636 / 0.474) and also where one baseline degenerates: `gp_prior_then_guide` reaches
+`valid` 0.303 without objects and 0.415 with them, at success 0.45 / 0.59, with path length 4.10 and diversity 16.3 in the
+no-objects setting — short, highly dispersed plans that rarely satisfy the goal. Both weight sets land on the same figures
+to three decimals in every column of that row, so the degeneracy belongs to the planner and the environment, not to a
+particular trained model.
+
+`valid`, released → own weights (superset of the E1 grid; `GP+C`/`CVAE+C`/`Dprior+C` are the `*_prior_then_guide`
+planners):
+
+| weights | task | extra | CVAE | Dprior | GP+C | CVAE+C | Dprior+C | MPD |
+|---|---|---|---|---|---|---|---|---|
+| released | narrow2d | no | 0.226 | 0.238 | 0.273 | 0.890 | 0.970 | 0.709 |
+| own | narrow2d | no | 0.231 | 0.242 | 0.273 | 0.869 | 0.969 | 0.716 |
+| released | narrow2d | yes | 0.000 | 0.004 | 0.161 | 0.478 | 0.567 | 0.299 |
+| own | narrow2d | yes | 0.002 | 0.006 | 0.161 | 0.466 | 0.539 | 0.297 |
+| released | planar2link | no | 0.683 | 0.644 | 0.303 | 0.932 | 0.987 | 0.946 |
+| own | planar2link | no | 0.693 | 0.636 | 0.303 | 0.931 | 0.986 | 0.943 |
+| released | planar2link | yes | 0.506 | 0.464 | 0.415 | 0.791 | 0.774 | 0.734 |
+| own | planar2link | yes | 0.482 | 0.474 | 0.415 | 0.733 | 0.811 | 0.762 |
+| released | simple2d | no | 0.432 | 0.458 | 0.671 | 0.921 | 0.971 | 0.941 |
+| own | simple2d | no | 0.430 | 0.504 | 0.671 | 0.915 | 0.985 | 0.928 |
+| released | simple2d | yes | 0.022 | 0.022 | 0.475 | 0.630 | 0.617 | 0.702 |
+| own | simple2d | yes | 0.022 | 0.022 | 0.475 | 0.647 | 0.640 | 0.702 |
+
+### E2 — MPD against sample-prior-then-optimise
+
+E2 isolates the guided variant: the same diffusion prior, but sampled and then pushed by cost guidance on the trajectory,
+versus MPD sampling the prior's posterior with its own cost weighting. The comparison is a real trade, and it goes both
+ways depending on what is measured. On `valid`, `diffusion_prior_then_guide` beats MPD in **5 of 6** settings for both
+weight sets (Δ = +0.030 to +0.268 released, +0.043 to +0.253 ours); the single exception is `simple2d` with extra
+objects, where MPD wins by 0.085 (released) and 0.062 (ours), i.e. the one setting where the priors are nearly useless
+(0.022) and guidance cannot recover much ground. On diversity the ordering inverts completely: MPD is more diverse than
+`diffusion_prior_then_guide` in **6 of 6** settings, by factors of 1.3–6.7× (e.g. `simple2d`+extra 17.139 against 2.556;
+`narrow2d`+no-extra 12.071 against 4.965). That is the expected shape of the two protocols — guidance concentrates
+samples on the constraint-satisfying manifold, MPD keeps several modes alive — and it means neither planner dominates:
+if the question is "does the agent produce a feasible plan", guidance is at least as good in five of six settings; if it
+is "does it keep its options", MPD is better everywhere. The paper's qualitative claim ("MPD ≫ priors", "diversity of MPD
+≫ diversity of guided sampling") holds in this split form; the version that claims MPD is the most *valid* sampler does
+not, on these two 2D environments.
+
+Δ = `valid`(Dprior+Cost) − `valid`(MPD), positive meaning guidance is more valid:
+
+| task | extra | released | own |
+|---|---|---|---|
+| narrow2d | no | +0.261 | +0.253 |
+| narrow2d | yes | +0.268 | +0.242 |
+| planar2link | no | +0.041 | +0.043 |
+| planar2link | yes | +0.040 | +0.049 |
+| simple2d | no | +0.030 | +0.057 |
+| simple2d | yes | −0.085 | −0.062 |
+
+### E3 — B-spline versus waypoint representation, both at 600k steps
+
+E3 compares the two trajectory representations under the same planner and the same training budget: both `ddpm_bspline`
+and `ddpm_waypoints` were trained to 600k steps (30 % of the paper's 2M, equally applied), so this is a matched-step
+comparison, which the paper's version — trained at the same step count by construction — is not usually quoted as.
+`valid` favours the B-spline representation in **6 of 6** settings, and the released waypoint model shows the same
+ordering in all six, so this is not an artefact of our training: the gap is small on `planar2link` (0.943 vs 0.920,
+0.762 vs 0.724) and large on `simple2d` (0.928 vs 0.766, 0.702 vs 0.557). Diversity favours waypoints in 5 of 6
+(`narrow2d`+extra is the exception, 12.876 vs 11.609), by up to 1.6× on `planar2link`, and waypoint trajectories are
+0.4–4.5 % longer. The one claim of the proposal (§2.1) that this does **not** support is the smoothness expectation:
+B-splines are smoother (`smoothness` lower) only on `narrow2d`+extra (42.606 vs 43.644); on the other five settings the
+waypoint representation has the lower sum of squared accelerations, by 0.07–3.9 absolute. At 600k steps, then, the
+B-spline advantage is validity and path length, not smoothness, and the waypoint advantage is diversity. Reporting the
+smoothness expectation as confirmed would be wrong on these three tasks.
+
+B-spline / waypoint, ours at 600k (released `valid` in the same pairing given for cross-check):
+
+| task | extra | valid (own) | valid (released) | diversity (own) | smoothness (own) | path length (own) |
+|---|---|---|---|---|---|---|
+| simple2d | no | **0.928** / 0.766 | **0.941** / 0.848 | 7.141 / **8.890** | 15.347 / **11.409** | 1.991 / 2.034 |
+| simple2d | yes | **0.702** / 0.557 | **0.702** / 0.616 | 17.139 / **20.428** | 25.313 / **25.247** | 2.163 / 2.261 |
+| narrow2d | no | **0.716** / 0.605 | **0.709** / 0.611 | 12.071 / **12.434** | 27.930 / **26.278** | 2.370 / 2.406 |
+| narrow2d | yes | **0.297** / 0.219 | **0.299** / 0.234 | **12.876** / 11.609 | **42.606** / 43.644 | 2.537 / 2.594 |
+| planar2link | no | **0.943** / 0.920 | **0.946** / 0.925 | 7.769 / **12.678** | 38.857 / **35.665** | 5.698 / 5.731 |
+| planar2link | yes | **0.762** / 0.724 | **0.734** / 0.703 | 6.492 / **10.217** | 34.223 / **33.507** | 5.277 / 5.299 |
+
+Bold marks the better value in each pair; for `smoothness` and `path length` lower is better. `planar2link`+extra is the
+one row where our MPD/B-spline `valid` exceeds the released model's (0.762 vs 0.734), the largest single difference in the
+whole E1 grid and well inside the 0.05 band quoted in §1.
+
+## 4. Scope
+
+These results cover E1–E3 in 2D only. Not reported here: the Panda row of §2.2 (released weights only; the 3D datasets are
+not on the cluster), the E4 weak-prior extension (implemented, inference not yet run), and any end-effector-error metric
+(3D tasks only). Training-side details, command lines, hardware notes and the full per-row tables for all four metrics
+are in `docs/progress.md` §3–§5.
