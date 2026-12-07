@@ -148,10 +148,17 @@ class CostGuideManagerParametricTrajectory:
         assert q_traj_pos_in_phase.ndim == 3
         q_traj_pos_in_phase_original_shape = q_traj_pos_in_phase.shape
         q_traj_pos_aux = einops.rearrange(q_traj_pos_in_phase, "... d -> (...) d")
+        # fix (dd2610): the FK calls retain ~94 MiB of autograd graph per context (one ForwardKinematicsBackward
+        # graph per guide call, held by a closure inside the FK machinery), which OOMs the 9.75 GiB slice at ~86
+        # contexts and survives gc.collect()/empty_cache(). Every task-space cost consumes the FK outputs as values
+        # -- dC/dq = J^T dC/dx -- and the control-point gradient comes from compute_grad_cost_wrt_cp, so FK can be
+        # fed a detached input: same numbers, nothing for autograd to keep. If a cost ever differentiates through
+        # FK (none in the released configs does), this must be reverted.
+        q_traj_pos_aux_fk = q_traj_pos_aux.detach()
 
         with TimerCUDA() as t_fk_jac:
             # collision links and jacobians
-            jacs_spatial, link_poses = self.robot.jfk_s_collision_spheres(q_traj_pos_aux)
+            jacs_spatial, link_poses = self.robot.jfk_s_collision_spheres(q_traj_pos_aux_fk)
             jacs_spatial_th = torch.stack(jacs_spatial).transpose(
                 0, 1
             )  # ((batch_size, traejectory_length), n_links, 6, d)
@@ -164,7 +171,7 @@ class CostGuideManagerParametricTrajectory:
             )
 
             # end effector links and jacobians
-            jacs_spatial_ee, link_poses_ee = self.robot.jfk_s_ee(q_traj_pos_aux)
+            jacs_spatial_ee, link_poses_ee = self.robot.jfk_s_ee(q_traj_pos_aux_fk)
             jacs_spatial_th_ee = torch.stack(jacs_spatial_ee).transpose(
                 0, 1
             )  # ((batch_size, traejectory_length), n_links, 6, d)

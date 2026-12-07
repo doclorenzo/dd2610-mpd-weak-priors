@@ -34,11 +34,18 @@ def _f(x):
 
 def summarize(exp_dir: Path):
     args = yaml.safe_load(open(exp_dir / "args_inference.yaml"))
-    m = re.search(r"dataset_subdir___([^/]+)", args.get("model_dir", ""))
-    task = m.group(1).split("-joint_joint")[0] if m else "?"
+
+    def _task(model_dir):
+        m = re.search(r"dataset_subdir___([^/]+)", model_dir or "")
+        return m.group(1).split("-joint_joint")[0] if m else "?"
+
+    # E4 cross-domain runs: model_dir holds the prior task's weights, model_dir_task_reference the planning task
+    task = _task(args.get("model_dir_task_reference") or args.get("model_dir"))
+    model_task = _task(args.get("model_dir"))
     rows = defaultdict(list)
     for f in sorted(exp_dir.glob("results_single_plan-*.pt")):
-        r = torch.load(f, map_location="cpu")
+        # Result files hold objects (DotMap, tensors), not just weights, so weights_only must be off.
+        r = torch.load(f, map_location="cpu", weights_only=False)
         mt = r.metrics
         rows["success"].append(_f(mt.trajs_all.success))
         rows["valid"].append(_f(mt.trajs_all.fraction_valid))
@@ -51,6 +58,8 @@ def summarize(exp_dir: Path):
         extra_objects=args.get("env_id_replace") is not None,
         planner=args.get("planner_alg"),
         repr=args.get("model_selection"),
+        # None for a matched prior; the prior's task name for an E4 cross-domain run
+        prior_task=None if model_task == task else model_task,
         n_contexts=len(rows["success"]),
     )
     for k, v in rows.items():
@@ -71,16 +80,16 @@ def main():
     if not summaries:
         print("no results found")
         return
-    summaries.sort(key=lambda s: (s["task"], s["extra_objects"], s["planner"], s["repr"]))
+    summaries.sort(key=lambda s: (s["task"], str(s["prior_task"]), s["extra_objects"], s["planner"], s["repr"]))
 
     cols = ["success", "valid", "path_length", "smoothness", "diversity", "time"]
-    header = "| task | extra obst. | planner | repr | n | " + " | ".join(cols) + " |"
+    header = "| task | prior | extra obst. | planner | repr | n | " + " | ".join(cols) + " |"
     print(header)
-    print("|" + "---|" * (5 + len(cols)))
+    print("|" + "---|" * (6 + len(cols)))
     for s in summaries:
         vals = [f"{s[c]:.3f} ± {s[c + '_std']:.3f}" if c != "success" else f"{s[c]:.2f}" for c in cols]
-        print(f"| {s['task']} | {s['extra_objects']} | {s['planner']} | {s['repr']} | {s['n_contexts']} | "
-              + " | ".join(vals) + " |")
+        print(f"| {s['task']} | {s['prior_task'] or 'matched'} | {s['extra_objects']} | {s['planner']} | "
+              f"{s['repr']} | {s['n_contexts']} | " + " | ".join(vals) + " |")
 
     if a.csv:
         import csv

@@ -109,7 +109,11 @@ def experiment(
     ################################################################################################################
     # Load dataset, environment, robot and planning task.
     # Override training parameters.
-    args_train = DotMap(load_params_from_yaml(os.path.join(args_inference.model_dir, "args.yaml")))
+    # fix (dd2610, E4): the planning task (environment, validation contexts, trajectory representation and its
+    # normalisation) may be defined by another run than the one holding the weights -- a cross-domain "weak" prior.
+    # launch_inference.py --prior-task sets model_dir_task_reference to the planning task's own model folder.
+    args_train_dir = os.path.expandvars(getattr(args_inference, "model_dir_task_reference", "") or args_inference.model_dir)
+    args_train = DotMap(load_params_from_yaml(os.path.join(args_train_dir, "args.yaml")))
     args_train.update(
         **args_inference,
         gripper=True,
@@ -118,6 +122,8 @@ def experiment(
         load_indices=True,
         tensor_args=tensor_args,
     )
+    # the train/val indices loaded with load_indices=True must belong to the dataset of the planning task
+    args_train.model_dir = args_train_dir
     planning_task, train_subset, _, val_subset, _ = get_planning_task_and_dataset(**args_train)
 
     ################################################################################################################
@@ -194,7 +200,11 @@ def experiment(
         idx_sample_l = np.random.choice(np.arange(len(train_subset)), n_start_goal_states)
     else:
         idx_sample_l = np.random.choice(np.arange(len(val_subset)), n_start_goal_states)
-    for idx_sg, idx_sample in enumerate(idx_sample_l):
+    # fix (dd2610): the FK autograd graph of a context is never freed (a closure holds the link poses), so 100
+    # contexts do not fit in the 9.75 GiB slice. MPD_CTX_OFFSET runs contexts offset..offset+n-1 of the same seeded
+    # permutation, so two processes cover the same contexts as one run and save them under the same global indices.
+    ctx_offset = int(os.environ.get("MPD_CTX_OFFSET", 0))
+    for idx_sg in range(ctx_offset, ctx_offset + n_start_goal_states):
         print(f"\n-------------------------------------------------------------------------------------------------")
         print(f"----------------PLANNING {idx_sg+1}/{n_start_goal_states}------------------")
         print(f"--------------------------------------------------------------------------------------------------")

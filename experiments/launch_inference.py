@@ -63,6 +63,11 @@ def main():
                    help="results folder of experiments/launch_train.py: use the models trained there instead of the "
                         "released ones (default: released models)")
     p.add_argument("--models-seed", type=int, default=0, help="training seed of the models in --models-dir")
+    p.add_argument("--prior-task", default=None, choices=list(TASKS),
+                   help="E4 (Jia et al. 2026): take the generative models from another task's config, i.e. plan in "
+                        "--tasks with a cross-domain 'weak' prior, e.g. `--tasks narrow2d --prior-task simple2d`. The "
+                        "environment, validation contexts, representation and its normalisation stay the ones of "
+                        "--tasks.")
     p.add_argument("--n-contexts", type=int, default=100, help="start/goal pairs from the validation set")
     p.add_argument("--n-samples", type=int, default=100, help="trajectories sampled per context")
     p.add_argument("--n-parallel", type=int, default=1, help="experiments run in parallel")
@@ -106,13 +111,37 @@ def main():
         for k in MODEL_KEYS:
             if cfg.get(k):
                 cfg[k] = os.path.expandvars(cfg[k])
+        # planning task: environment, validation contexts, trajectory representation and its normalisation
         with open(Path(cfg["model_dir_ddpm_bspline"]) / "args.yaml") as fp:
             dataset_subdir = yaml.safe_load(fp)["dataset_subdir"]
+        # E4: the weights come from another task, the planning task stays the one above
+        model_dirs = {k: cfg[k] for k in MODEL_KEYS}
+        if args.prior_task:
+            with open(Path(args.cfg_dir) / TASKS[args.prior_task][0]) as fp:
+                prior_cfg = yaml.safe_load(fp)
+            for k in MODEL_KEYS:
+                model_dirs[k] = os.path.expandvars(prior_cfg[k]) if prior_cfg.get(k) else None
+        with open(Path(model_dirs["model_dir_ddpm_bspline"]) / "args.yaml") as fp:
+            model_dataset_subdir = yaml.safe_load(fp)["dataset_subdir"]
         if args.models_dir:
             for k, (gen_cls, traj_cls) in MODEL_KEYS.items():
-                d = experiment_dir(args.models_dir, args.models_seed, dataset_subdir__=dataset_subdir,
-                                   generative_model_class__=gen_cls, parametric_trajectory_class__=traj_cls)
-                cfg[k] = str(d) if (d / "args.yaml").exists() else None
+                d_task = experiment_dir(args.models_dir, args.models_seed, dataset_subdir__=dataset_subdir,
+                                        generative_model_class__=gen_cls, parametric_trajectory_class__=traj_cls)
+                cfg[k] = str(d_task) if (d_task / "args.yaml").exists() else None
+                d_model = experiment_dir(args.models_dir, args.models_seed,
+                                         dataset_subdir__=model_dataset_subdir,
+                                         generative_model_class__=gen_cls, parametric_trajectory_class__=traj_cls)
+                model_dirs[k] = str(d_model) if (d_model / "args.yaml").exists() else None
+        if args.prior_task:
+            if args.prior_task == task:
+                sys.exit(f"--prior-task {args.prior_task} is the planning task {task}: use the plain grid for a matched prior")
+            # inference.py reads args_train from model_dir_task_reference (planning task) and the weights from model_dir_*
+            cfg["model_dir_task_reference"] = cfg["model_dir_ddpm_bspline"]
+            for k in MODEL_KEYS:
+                cfg[k] = model_dirs[k]
+            if not cfg["model_dir_task_reference"]:
+                sys.exit(f"{task}: no own model to define the planning task (needed as model_dir_task_reference)")
+            print(f"[E4] {task} with the {args.prior_task} prior: weights from {cfg['model_dir_ddpm_bspline']}")
         # the cvae planners load the CVAE, all the others the diffusion model (GP prior: for the data normalization)
         needed = f"model_dir_{'cvae' if 'cvae' in planner else 'ddpm'}_{rep}"
         if not cfg.get(needed):
