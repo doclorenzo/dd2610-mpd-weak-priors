@@ -877,6 +877,6 @@ three tasks.
 
 * `mpd_data_2d_and_models.tar.gz` (1.4 GB) is staged-by-accident material: unstage it and git-ignore `../data_public` and
   `.DS_Store`.
-* `results/` and `data/` stay git-ignored; copies of every CSV quoted here and in `results.md` are committed in
-  `docs/tables/`, so the report can name a file instead of restating a table.
-* HEAD is `1380187` on `main`. The 3D row and the chunking patch are uncommitted in the working tree; nothing is pushed.
+* `results/` and `data/` stay git-ignored, so the CSVs are not in the repo and the tables quoted in the report must be
+  copied in as tables rather than linked.
+* HEAD is `97bce3c` on `main` (3D row, chunking patch and the `--render-best` flag). Nothing is pushed.

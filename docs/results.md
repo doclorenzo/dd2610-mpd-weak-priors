@@ -7,7 +7,8 @@ sources are used and never mixed: `results/e1_e3_released_n100.csv` (the authors
 E3 waypoint arm of our own models and `results/e1_e3_warehouse_released_n100.csv` for the 3D Panda task, which has
 released weights only. Every row in the two 2D tables is `n = 100`: **42 configurations per model family**, no truncated
 row, no footnote; the 3D table holds **14 configurations, all at `n = 100`**. Paths are relative to the repository root;
-`results/` is git-ignored; a copy of every CSV quoted here is committed in `docs/tables/`, and this file is their index.
+`results/` is git-ignored, so the CSVs stay on the cluster and this file is their index; numbers quoted in the report must
+be copied in, not linked.
 Total cost of the work reported here and in `progress.md`: ≈20.9 GPU-h.
 
 ## 1. Design choices

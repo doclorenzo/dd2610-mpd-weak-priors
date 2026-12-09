@@ -3,6 +3,7 @@
 mpd-splines-public/data_trajectories
 mpd-splines-public/data_trained_models
 results/
+docs/videos/*.mp4
 data_public/
 logs/
 *.log
