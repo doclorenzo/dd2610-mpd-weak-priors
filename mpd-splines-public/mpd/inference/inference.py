@@ -286,15 +286,29 @@ def render_results(
     if render_planning_env_robot_best_trajectory and q_pos_traj_best is not None:
         # one robot on the best valid trajectory, with that trajectory drawn behind it: the file to put next to another
         # model's file on the same start/goal context
+        # point mass: the configuration is the position, so the path is the trajectory itself; the other robots get
+        # the end-effector path in task space (drawing the planar arm at every path point made a static fan)
+        if "PointMass" in type(planning_task.robot).__name__:
+            path_positions = q_pos_traj_best
+        else:
+            path_positions = planning_task.robot.get_EE_position(q_pos_traj_best)
         planning_task.animate_robot_trajectories(
             q_pos_trajs=q_pos_traj_best.unsqueeze(0),
             q_pos_start=q_pos_start,
             q_pos_goal=q_pos_goal,
-            plot_x_trajs=True,
+            path_positions=path_positions,
+            # no trajectory overlay: the planar-link renderer draws one arm per trajectory point, so that static fan
+            # fills the frame and hides the moving arm (the film then looks frozen)
+            plot_x_trajs=False,
+            # a two-link arm drawn with the default 2 pt lines at 720x540 is easy to mistake for a still image
+            linewidth=5,
+            ee_size=20,
+            dpi=120,
             video_filepath=os.path.join(results_dir, f"{base_file_name}-robot-best-{idx:03d}.mp4"),
             n_frames=100,
             anim_time=args_inference.trajectory_duration,
-            filter_joint_limits_vel_acc=True,
+            # no filter_joint_limits_vel_acc here: it reaches render_robot_trajectories, which compares against
+            # robot.dq_max, and the planar-link robots have no velocity limit (dq_max is None)
         )
 
     if debug:

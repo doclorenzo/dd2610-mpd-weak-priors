@@ -492,6 +492,8 @@ class PlanningTask(Task):
         q_pos_start=None,
         q_pos_goal=None,
         plot_x_trajs=False,
+        # positions (horizon, env dim) drawn as one line behind the robot, e.g. the end-effector path
+        path_positions=None,
         n_frames=10,
         remove_title=False,
         process_axes=lambda x: x,
@@ -519,6 +521,13 @@ class PlanningTask(Task):
             else:
                 self.env.render(ax)
 
+            if path_positions is not None:
+                p = to_numpy(path_positions)[..., : self.env.dim]
+                if self.env.dim == 3:
+                    ax.plot(p[:, 0], p[:, 1], p[:, 2], color="0.35", linewidth=2.0, alpha=0.7, zorder=1)
+                else:
+                    ax.plot(p[:, 0], p[:, 1], color="0.35", linewidth=2.0, alpha=0.7, zorder=1)
+
             # TODO - implement batched version
             qs = q_pos_trajs_selection[:, i, :]  # batch, q_dim
             if qs.ndim == 1:
@@ -526,7 +535,10 @@ class PlanningTask(Task):
             for q in qs:
                 self.robot.render(
                     ax,
+                    # dd2610: the point-mass robot reads `q_pos`, the planar-link and Panda robots read `q`; without
+                    # the second one their render() got q=None and raised on the first frame (tanim/fix)
                     q_pos=q,
+                    q=q,
                     color=(
                         self.colors_robot["collision"]
                         if self.compute_collision(q, margin=0.0)
