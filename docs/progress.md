@@ -1,12 +1,12 @@
 # Progress — DD2610 group 75 (MPD replication + weak priors)
 
-Last updated: 2026-12-07.
+Last updated: 2026-12-09.
 
 All runs below were done on the cluster box `jovyan@jupyter-lmqc`, repo `/home/jovyan/dd2610-mpd-weak-priors`, on **one
 H100 MIG `1g.20gb` slice**, training from scratch. Nothing was trained or evaluated on a laptop; the surfaced numbers come
 from the cluster and the raw outputs are in that repo's `results/` (git-ignored — this file is the index to them).
 
-**Slice time used so far: ≈19.7 GPU-h**, counted by batch, with no ceiling applied:
+**Slice time used so far: ≈20.9 GPU-h**, counted by batch, with no ceiling applied:
 
 | What | ≈ h | Basis |
 | --- | --- | --- |
@@ -22,7 +22,9 @@ from the cluster and the raw outputs are in that repo's `results/` (git-ignored 
 | n=100 grid, first attempt — 30 configurations then OOM (§3.4c) | 1.0 | estimated: ~31 configurations × ~100 s |
 | n=100 grid, 14 single-process relaunches (§3.4c) | 0.8 | measured: 12:03 → 12:49 |
 | E3 waypoint grid, 6 configurations (§3.2c) | 0.3 | estimated |
-| **total** | **≈19.7** | |
+| Panda/Warehouse row, 14 configurations, released weights (§3.7) | 0.5 | measured: first folder 19:15:41 → last log 19:48:10 |
+| guided-planner OOM work: 64-MiB retry, 50-sample probe, 2D A/B, 6 chunked re-runs (§3.7) | 0.7 | measured: 20:05 → 20:11 and 21:55:05 → ≈22:20, plus two 10-context runs |
+| **total** | **≈20.9** | |
 
 Idle time between batches is not counted; the estimates are the batches whose start and end were not logged.
 
@@ -35,7 +37,7 @@ Legend: ✅ done · 🟡 partial / needs a decision · ⬜ not started · ⛔ bl
 | Section | What it asks for | Status | Where the evidence is |
 | --- | --- | --- | --- |
 | §2.1 Setup | Working env, 2D data, released models | ✅ | `../setup/check_install.py` all `[ok]`; smoke test 100 samples on `EnvSimple2D` |
-| §2.2 Tasks | `EnvSimple2D`, `EnvNarrowPassageDense2D`, `EnvPlanar2Link` trained from scratch + one Panda task with released models | 🟡 | **9 of 9 2D models** trained from scratch, 600k steps each: 3 × `ddpm_bspline` + 3 × `cvae_bspline` + 3 × `ddpm_waypoints` (§3.2c). Panda row ⬜ — needs the 3D datasets (21 GB archive); released weights only |
+| §2.2 Tasks | `EnvSimple2D`, `EnvNarrowPassageDense2D`, `EnvPlanar2Link` trained from scratch + one Panda task with released models | ✅ | **9 of 9 2D models** trained from scratch, 600k steps each: 3 × `ddpm_bspline` + 3 × `cvae_bspline` + 3 × `ddpm_waypoints` (§3.2c). Panda/Warehouse row done with the released weights: **14 configurations, every row `n=100`** in `results/e1_e3_warehouse_released_n100.csv` (§3.7) |
 | §2.3 Data | Regenerate ≥1 2D dataset with OMPL RRT-Connect | ✅ | one 2D dataset regenerated (`scripts/generate_data/`): 10 000 RRT-Connect trajectories, path length 1.279 ± 0.634 against 1.286 ± 0.665 on the released set |
 | E1 (Sec. IV-D) | MPD vs CVAE / Dprior / GP+Cost / CVAE+Cost, train env + extra objects | ✅ released models · ✅ own models, every row `n=100` | `results/e1_e3_released.csv` (42 rows) and `results/e1_e3_ours_merged_n100.csv` (42 rows, all `n=100` — §3.4c, §4.2) |
 | E2 (Sec. IV-E) | MPD vs sample-prior-then-optimise (`diffusion_prior_then_guide`) | ✅ released models · ✅ own models, every row `n=100` | same two CSVs; ours quoted from `results/e1_e3_ours_merged_n100.csv` (§4.2) |
@@ -569,6 +571,97 @@ take effect.
 `weights_only=True` default cannot unpickle the `DotMap` in the result files. Aggregation must run under the project
 env (base `/opt/conda` Python 3.11 has no `dotmap`).
 
+### 3.7 The 3D row: `EnvWarehouse` with the released weights (2026-12-09)
+
+The last row of §2.2 is the paper's 3D Panda environment, run with the **released** weights only (no 2D model stands in
+for it). The 21 GB archive was unpacked on the cluster and the per-folder data symlinks repaired; a smoke test then
+loaded the Warehouse dataset in ~1 s and planned 10 samples, with `n_tasks: 456726` and a 445 307 / 11 419 train/val
+split. The 14 configurations are the six planners × B-spline × 2 extra-object settings plus `mpd`+waypoints × 2, one
+operating-system process each (§3.3), `--n-contexts 100 --n-samples 100`:
+
+```bash
+for extra in false true; do for planner in cvae diffusion_prior gp_prior_then_guide cvae_prior_then_guide \
+                                                  diffusion_prior_then_guide mpd; do
+  CUDA_VISIBLE_DEVICES=0 PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128 \
+  python experiments/launch_inference.py --tasks warehouse --planners $planner --representations bspline \
+    --extra-objects $extra --exp-name wh_${extra}_${planner}_bspline > ~/iso_logs/wh_${extra}_${planner}.log 2>&1
+  echo "$extra $planner EXIT=$? $(grep -oE 'PLANNING [0-9]+/[0-9]+' ~/iso_logs/wh_${extra}_${planner}.log | tail -1)"
+done; done   # then the two mpd+waypoints runs the same way
+```
+
+**Eight of fourteen finished, six did not.** `cvae`, `diffusion_prior`, `mpd` and `mpd`+waypoints reached 100/100 for both
+extra-object settings (19:16 → 19:48, ≈0.53 h). The three `*_prior_then_guide` planners stopped with
+`torch.cuda.OutOfMemoryError` at context 73/100 (72/100 for `diffusion_prior_then_guide` with extra objects), inside the
+guide call: `inference.py:533 → plan_trajectory → cost_guides.py:205 → :339 →
+map_jacobian_from_world_to_local_world_aligned`. The message was `Tried to allocate 116.00 MiB … 16.63 GiB already
+allocated, 102.00 MiB free, 18.79 GiB reserved` — 2.16 GiB of the reserve unused, so part of it is fragmentation, but
+`max_split_size_mb` 128 and 64 both stopped at the same context, so the trigger is a real allocation peak.
+
+**The peak scales with the sample batch, not with the context.** The same configuration with `--n-samples 50` reached
+**100/100 with no OOM** (`wh_diag_s50`). So each guide call holds one autograd graph for all 100 samples of a context, and
+that graph — not the number of contexts — is what exceeds the slice.
+
+**Fix: opt-in sample chunking in the guide.** `../mpd-splines-public/mpd/models/diffusion_models/sample_functions.py`,
+`guide_gradient_steps`, now reads `MPD_GUIDE_CHUNK_SIZE` (default `0` = upstream behaviour, one call for the whole
+batch). When set, it calls the guide on groups of that many samples, slices `hard_conds` / `t` / `model_var` per group,
+detaches each group's output and concatenates. This is sound because every cost and every step of
+`project_hierarchical_gradients_fast` is per sample — nothing mixes samples — and no downstream computation
+differentiates through the guide output, which only feeds the sampling loop.
+
+**Checked for equality before use**, 2D `simple2d`, `gp_prior_then_guide`, 10 contexts × 100 samples, chunking off against
+chunk size 25: `n_contexts` 10, `success` 1.000, `valid` 0.710, path length 1.779634, smoothness 12.971127, diversity
+30.474943 — **all six identical to six decimals** (difference 0). The six guided Warehouse configurations then re-ran with
+`MPD_GUIDE_CHUNK_SIZE=25` and all printed `EXIT=0 PLANNING 100/100` (21:55 → ≈22:20, ≈0.42 h). The eight earlier
+configurations keep the unchunked path; the A/B above is what makes that mixture safe.
+
+Merged on `(task, extra_objects, planner, repr, prior_task)`, keeping the row with the larger `n`, so the 73-context
+partial trees lose to the 100-context ones; the probe trees (`wh_diag_s50`, `wh_s64`) are excluded by the `wh_[ft]*`
+pattern:
+
+```bash
+python - <<'PY'
+import csv, sys
+from pathlib import Path
+sys.path.insert(0, "experiments")
+from aggregate_results import summarize
+base = Path("results/inference_e1_e3_warehouse_2026-12-09_19-01-06")
+roots = ([base] if base.exists() else []) + sorted(Path("results").glob("wh_[ft]*"))
+seen = {}
+for root in roots:
+    for y in sorted(root.rglob("args_inference.yaml")):
+        s = summarize(y.parent)
+        if s["n_contexts"]:
+            k = (s["task"], s["extra_objects"], s["planner"], s["repr"], s["prior_task"])
+            if k not in seen or s["n_contexts"] > seen[k]["n_contexts"]:
+                seen[k] = s
+rows = sorted(seen.values(), key=lambda s: (str(s["extra_objects"]), s["planner"], s["repr"]))
+with open("results/e1_e3_warehouse_released_n100.csv", "w", newline="") as fp:
+    w = csv.DictWriter(fp, fieldnames=list(rows[0].keys())); w.writeheader(); w.writerows(rows)
+print(len(rows), "rows;", sum(r["n_contexts"] != 100 for r in rows), "not at n=100")
+PY
+```
+
+It printed `14 rows; 0 not at n=100`. Table (released weights, 100 contexts × 100 samples; `t` = seconds per context):
+
+| extra | planner | repr | success | valid | path length | smoothness | diversity | t |
+|---|---|---|---|---|---|---|---|---|
+| no | `cvae` | bspline | 0.970 | 0.526 | 5.83 | 36.3 | 50.9 | 0.00 |
+| no | `cvae_prior_then_guide` | bspline | 0.970 | 0.706 | 6.16 | 42.0 | 68.8 | 1.69 |
+| no | `diffusion_prior` | bspline | 0.970 | 0.603 | 5.39 | 52.0 | 60.3 | 0.10 |
+| no | `diffusion_prior_then_guide` | bspline | 0.960 | 0.884 | 5.54 | 39.9 | 86.7 | 1.78 |
+| no | `gp_prior_then_guide` | bspline | 0.820 | 0.631 | 5.06 | 39.4 | 77.5 | 1.74 |
+| no | `mpd` | bspline | 0.970 | 0.873 | 5.61 | 39.0 | 86.2 | 1.21 |
+| no | `mpd` | waypoints | 0.970 | 0.905 | 5.64 | 32.9 | 90.2 | 1.20 |
+| yes | `cvae` | bspline | 0.890 | 0.184 | 6.04 | 38.3 | 20.8 | 0.00 |
+| yes | `cvae_prior_then_guide` | bspline | 0.970 | 0.549 | 6.44 | 55.7 | 53.7 | 2.10 |
+| yes | `diffusion_prior` | bspline | 0.830 | 0.209 | 5.55 | 52.5 | 28.4 | 0.10 |
+| yes | `diffusion_prior_then_guide` | bspline | 0.970 | 0.682 | 5.95 | 56.1 | 67.1 | 2.19 |
+| yes | `gp_prior_then_guide` | bspline | 0.700 | 0.462 | 5.26 | 51.9 | 67.6 | 2.10 |
+| yes | `mpd` | bspline | 0.960 | 0.739 | 6.05 | 56.5 | 75.5 | 1.28 |
+| yes | `mpd` | waypoints | 0.950 | 0.722 | 6.08 | 46.5 | 74.8 | 1.27 |
+
+The `t = 0.00` of `cvae` is real: the CVAE decodes in a few milliseconds, below the printed resolution.
+
 ---
 
 ## 4. Results (released and own models, 100 × 100)
@@ -744,7 +837,9 @@ three tasks.
    training run above used the released datasets, so no result depends on it.
 5. **E4** — implemented, not yet run (≈15 min of inference). Sync the three uncommitted files to the cluster, sanity-run one
    arm, then the 12-arm loop in §3.5, never overlapping another launcher.
-6. Panda row: needs the full 21 GB archive (3D datasets); released model only.
+6. **Panda row — ✅ closed 2026-12-09** (§3.7): `results/e1_e3_warehouse_released_n100.csv`, **14/14 configurations at
+   `n=100`**, released weights only. The three guided planners needed `MPD_GUIDE_CHUNK_SIZE=25` to fit the slice; a 2D A/B
+   shows the chunked guide returns the same metrics to six decimals.
 
 ---
 
@@ -772,8 +867,9 @@ three tasks.
   `dataset_subdir`'s data, i.e. the target's, whereas Jia et al. keep the prior's), and the train/val index files are read
   from the planning task's folder (`model_dir=args_train_dir`) rather than the prior's, which would index the wrong dataset.
   Inference only: ≈15 min for 2 directions × 2 extra-object settings × 3 planners, no training cost.
-* **Panda row.** Requires the 3D datasets from the full archive; inference also loads the training data for
-  normalisation and the train/val split.
+* **Panda row — resolved 2026-12-09** (§3.7). The 21 GB archive is unpacked on the cluster. What the row needed on top of
+  the data was memory headroom in the guide call, not a smaller protocol: sample chunking in `guide_gradient_steps`
+  (`MPD_GUIDE_CHUNK_SIZE`) lets the 100-sample configurations fit.
 
 ---
 
@@ -781,6 +877,6 @@ three tasks.
 
 * `mpd_data_2d_and_models.tar.gz` (1.4 GB) is staged-by-accident material: unstage it and git-ignore `../data_public` and
   `.DS_Store`.
-* `results/` and `data/` stay git-ignored; the CSVs referenced here are not in the repo, so numbers quoted in the report
-  must be copied in (tables in ``) rather than linked.
-* HEAD is `766a970` on `main`; no experiment results have been committed or pushed.
+* `results/` and `data/` stay git-ignored; copies of every CSV quoted here and in `results.md` are committed in
+  `docs/tables/`, so the report can name a file instead of restating a table.
+* HEAD is `1380187` on `main`. The 3D row and the chunking patch are uncommitted in the working tree; nothing is pushed.

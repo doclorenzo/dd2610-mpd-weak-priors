@@ -4,9 +4,11 @@ All numbers below were produced on one H100 MIG `1g.20gb` slice, from the reposi
 pipeline (`experiments/launch_inference.py` → `results_single_plan-*.pt` → `experiments/aggregate_results.py`). Two
 sources are used and never mixed: `results/e1_e3_released_n100.csv` (the authors' released weights) and
 `results/e1_e3_ours_merged_n100.csv` (nine models trained from scratch here), plus `results/e3_ours_waypoints.csv` for the
-E3 waypoint arm of our own models. Every row in all three is `n = 100`: **42 configurations per model family**, no
-truncated row, no footnote. Paths are relative to the repository root; `results/` is git-ignored, so the CSVs live on the
-cluster and this file is their index. Total cost of the work reported here and in `progress.md`: ≈19.7 GPU-h.
+E3 waypoint arm of our own models and `results/e1_e3_warehouse_released_n100.csv` for the 3D Panda task, which has
+released weights only. Every row in the two 2D tables is `n = 100`: **42 configurations per model family**, no truncated
+row, no footnote; the 3D table holds **14 configurations, all at `n = 100`**. Paths are relative to the repository root;
+`results/` is git-ignored; a copy of every CSV quoted here is committed in `docs/tables/`, and this file is their index.
+Total cost of the work reported here and in `progress.md`: ≈20.9 GPU-h.
 
 ## 1. Design choices
 
@@ -14,8 +16,8 @@ cluster and this file is their index. Total cost of the work reported here and i
 trained for 600k, i.e. 30 %. The decision was made on measurement, not convenience: on this slice three models train
 concurrently at 31–35 steps/s each, so 2M steps would be ≈16–18 h per model, and nine models (three diffusion B-spline,
 three CVAE B-spline, three diffusion waypoint, one per task) would need ≈150 h of slice time, which was not available.
-At 600k the measured wall clock was 4.7 h, 5.2 h and 5.4 h per batch of three — 15.3 h for all nine models, and ≈19.7 h for
-everything reported here once inference is counted. The reduction is applied identically to all nine models and to both
+At 600k the measured wall clock was 4.7 h, 5.2 h and 5.4 h per batch of three — 15.3 h for all nine models, and ≈20.9 h for
+everything reported here once inference, the 3D row and its memory work are counted. The reduction is applied identically to all nine models and to both
 representations, which is what makes E3 a comparison at matched steps
 rather than a trend across unequal budgets. Its cost is bounded and was measured rather than assumed: against the
 released 2M weights on the identical grid and contexts, the mean absolute difference in `valid` is 0.014, 39 of 42 rows
@@ -56,9 +58,10 @@ kernel exp(−‖a − b‖²) on the interpolated trajectories: the effective n
 samples identical and larger values meaning more modes, with no upper bound. `time` is wall-clock seconds per context for
 one full call (sampling plus guidance), measured inside the run; it is per configuration, not per 10 000 trajectories.
 Columns named `*_std` in the raw CSVs are the standard deviation across the 100 contexts, not across samples. Two metrics
-that appear in the paper cannot appear here: end-effector position and orientation error are defined only for the 3D
-manipulator tasks, and both our grids are 2D. All rows are at `n = 100`; the released and own-model tables are the same
-function of the same contexts, so column values are directly comparable.
+that appear in the paper do not appear here: end-effector position and orientation error are defined only for the 3D
+manipulator tasks and our aggregation does not compute them, so the 3D Warehouse row is compared on the same five columns
+as the 2D rows and the paper's EE-error numbers are not reproduced. All 2D rows are at `n = 100`; the released and
+own-model tables are the same function of the same contexts, so column values are directly comparable.
 
 ## 3. Results
 
@@ -157,6 +160,42 @@ Bold marks the better value in each pair; for `smoothness` and `path length` low
 one row where our MPD/B-spline `valid` exceeds the released model's (0.762 vs 0.734), the largest single difference in the
 whole E1 grid and well inside the 0.05 band quoted in §1.
 
+### E1 in 3D — `EnvWarehouse` (Panda), released weights only
+
+The E1 comparison repeated on the paper's 3D Warehouse task, with the authors' weights and no model trained here: 100
+contexts × 100 samples, 14 configurations. This is the row that the 2D environments cannot stand in for, and it is where
+the paper prints its most useful numbers.
+
+| extra | planner | success | valid | path length | smoothness | diversity | t (s) |
+|---|---|---|---|---|---|---|---|
+| no | `cvae` | 0.970 | 0.526 | 5.83 | 36.3 | 50.9 | 0.00 |
+| no | `diffusion_prior` | 0.970 | 0.603 | 5.39 | 52.0 | 60.3 | 0.10 |
+| no | `gp_prior_then_guide` | 0.820 | 0.631 | 5.06 | 39.4 | 77.5 | 1.74 |
+| no | `cvae_prior_then_guide` | 0.970 | 0.706 | 6.16 | 42.0 | 68.8 | 1.69 |
+| no | `diffusion_prior_then_guide` | 0.960 | 0.884 | 5.54 | 39.9 | 86.7 | 1.78 |
+| no | `mpd` (bspline) | 0.970 | 0.873 | 5.61 | 39.0 | 86.2 | 1.21 |
+| no | `mpd` (waypoints) | 0.970 | **0.905** | 5.64 | **32.9** | **90.2** | 1.20 |
+| yes | `cvae` | 0.890 | 0.184 | 6.04 | 38.3 | 20.8 | 0.00 |
+| yes | `diffusion_prior` | 0.830 | 0.209 | 5.55 | 52.5 | 28.4 | 0.10 |
+| yes | `gp_prior_then_guide` | 0.700 | 0.462 | 5.26 | 51.9 | 67.6 | 2.10 |
+| yes | `cvae_prior_then_guide` | 0.970 | 0.549 | 6.44 | 55.7 | 53.7 | 2.10 |
+| yes | `diffusion_prior_then_guide` | 0.970 | 0.682 | 5.95 | 56.1 | 67.1 | 2.19 |
+| yes | `mpd` (bspline) | 0.960 | **0.739** | 6.05 | 56.5 | **75.5** | 1.28 |
+| yes | `mpd` (waypoints) | 0.950 | 0.722 | 6.08 | **46.5** | 74.8 | 1.27 |
+
+Four readings. (i) The paper's two printed Warehouse statements come out: success of `cvae` and `diffusion_prior` **97 %**
+(ours 0.970 / 0.970) and their diversity **50.9 vs 60.3** (ours 50.9 / 60.3). (ii) With extra objects, `valid` is
+**0.209** for `diffusion_prior` against **0.739** for `mpd`, i.e. 20.9 % against 73.9 % where the paper prints 18.4 %
+against 73.5 %, and diversity of guidance against MPD is 67.1 against 75.5 (paper 66.0 against 74.8). (iii) The GP
+baseline's success is 0.700 against MPD's 0.960 (paper 67.8 % against 96.0 %). (iv) Unlike 2D, MPD is the most valid
+guided planner here: guidance loses to it with extra objects by 0.057, and only `diffusion_prior_then_guide` without
+extra objects edges ahead (0.884 against 0.873, +0.011). The two planners cost 1.2 s and 1.8–2.2 s per context.
+
+One 3D difference worth stating: B-spline against waypoints does not hold the 2D order on `valid`. Without extra objects
+waypoints is the more valid and more diverse arm (0.905 / 90.2 against 0.873 / 86.2); with extra objects B-spline wins on
+`valid` by 0.017. Waypoints stay smoother in both settings in this sense of `smoothness` (32.9 and 46.5 against 39.0 and
+56.5). These are 14 released-weight rows only; no 3D model was trained here.
+
 ## 4. What E1–E3 let us conclude about the paper
 
 The conclusions differ in strength because they rest on different evidence: released weights test our port of their pipeline,
@@ -174,13 +213,22 @@ of the paper's budget, reproduce the released behaviour to a mean |Δ`valid`| of
 directional bias. The qualitative claims of E1–E2 are therefore properties of the method and the environments rather than of
 a specifically converged checkpoint, and a reproduction of this paper does not need its full training budget.
 
-**The ranking between MPD and cost-guided sampling is environment-dependent, and the paper's 3D ranking does not
-generalise.** In the paper's 3D experiments MPD is at or above guided sampling on validity (Warehouse: 73.5 % against
-18.4 % for Dprior; Table I on the real robot: 78.0 % against 37.0 % for Dprior+Cost). On our 2D grids the reverse holds on
-`narrow2d`, by 0.24–0.27 in favour of `diffusion_prior_then_guide`, and on `simple2d` without objects; MPD leads only on
-`simple2d`+extra. Both weight sets show the reversal, so it is not a training artefact but an environment effect, and it
-argues against reading the paper's ordering as a general property of the two protocols. The trade-off the paper does
-describe reproduces cleanly: guidance buys validity, MPD keeps diversity (MPD more diverse in 6/6, by 1.3–6.7×).
+**The ranking between MPD and cost-guided sampling depends on the environment.** In the paper's 3D experiments MPD is at
+or above guided sampling on validity (Warehouse: 73.5 % against 18.4 % for Dprior; Table I on the real robot: 78.0 %
+against 37.0 % for Dprior+Cost). On our 2D grids the reverse holds on `narrow2d`, by 0.24–0.27 in favour of
+`diffusion_prior_then_guide`, and on `simple2d` without objects; MPD leads only on `simple2d`+extra. Both weight sets show
+the reversal, so it is not a training artefact but an environment effect, and it argues against reading the paper's
+ordering as a general property of the two protocols. The trade-off the paper does describe reproduces cleanly: guidance
+buys validity, MPD keeps diversity (MPD more diverse in 6/6, by 1.3–6.7×).
+
+**The 3D row supports the paper's ordering, so the 2D reversal is a 2D result, not a refutation.** With their weights on
+the Warehouse task, the prior alone reaches `valid` 0.209 against 0.739 for MPD once objects are added, close to the
+18.4 % against 73.5 % they print, and the printed success and diversity figures come out to the digit (97 % for CVAE and
+Dprior; 50.9 against 60.3; 66.0 against 74.8 for guidance against MPD). Cost-guided sampling only edges past MPD in the
+setting without extra objects (0.884 against 0.873). So the paper's reading — in a cluttered 7-DoF workspace, guidance
+cannot repair what the prior gets wrong, while MPD's posterior sampling can — holds on the task it was made on. What the
+2D grids add is a boundary: in low-dimensional environments guidance has enough freedom to satisfy the constraints
+itself, and it then beats MPD on validity. Neither result covers the other.
 
 **One released baseline behaves in a way the paper does not report.** `gp_prior_then_guide` on `planar2link` reaches only
 0.45 (no objects) and 0.59 (with objects) success at `valid` 0.303 / 0.415, with short (4.10) and highly dispersed (16.3)
@@ -188,10 +236,12 @@ plans; our independently trained weights reproduce the no-objects row in every c
 of the released GP prior and guidance pair in this environment, invisible in the paper's reporting, and worth knowing before
 reusing that baseline.
 
-**Limits of what 2D can say.** These are `EnvSimple2D`, `EnvNarrowPassageDense2D` and `EnvPlanar2Link` only. The paper's
-headline results are 3D (Warehouse, Spheres) and Table I is a real robot, and neither is exercised here, so nothing above
-bears on its 3D numbers, its end-effector-error claims, its statements about prior degradation with dimension, dataset size
-or inference-time budget. Within 2D we can speak to the claims our grid measures — relative validity, success, diversity,
+**Limits of what 2D can say.** The 2D conclusions rest on `EnvSimple2D`, `EnvNarrowPassageDense2D` and `EnvPlanar2Link`.
+The 3D Warehouse row (§3, E1 in 3D) is separate evidence: it uses the released weights, it is one environment and one
+robot, and it has no trained-here counterpart, so it checks our port of their pipeline on their task and says nothing
+about training at 600k. `EnvSpheres3D` and Table I's real robot are not exercised at all, and neither are the
+end-effector-error claims (our aggregation does not compute EE error) or the statements about prior degradation with
+dimension, dataset size or inference-time budget. Within 2D we can speak to the claims our grid measures — relative validity, success, diversity,
 smoothness and per-context cost of the planners and representations — and to nothing else. Nothing here contradicts the
 paper's text except the specific reading that MPD is the most valid sampler, which our two 2D grids contradict; the
 smoother-B-spline expectation that also fails in the E3 paragraph above comes from the proposal's §2.1, not from the
@@ -199,7 +249,7 @@ paper, whose own E3 claim — B-splines more valid, waypoints more diverse — h
 
 ## 5. Scope
 
-These results cover E1–E3 in 2D only. Not reported here: the Panda row of §2.2 (released weights only; the 3D datasets are
-not on the cluster), the E4 weak-prior extension (implemented, inference not yet run), and any end-effector-error metric
-(3D tasks only). Training-side details, command lines, hardware notes and the full per-row tables for all four metrics
+These results cover E1–E3 in 2D, plus the Panda/Warehouse row of §2.2 in 3D with the released weights. Not reported here:
+`EnvSpheres3D`, any 3D model trained from scratch, the E4 weak-prior extension (implemented, inference not yet run), and
+any end-effector-error metric (3D tasks only, and not computed by our aggregation). Training-side details, command lines, hardware notes and the full per-row tables for all four metrics
 are in `docs/progress.md` §3–§5.

@@ -57,6 +57,7 @@ def experiment(
     render_joint_space_env_iters: bool = False,
     render_env_robot_opt_iters: bool = False,
     render_env_robot_trajectories: bool = False,
+    render_env_robot_best_trajectory: bool = False,
     render_pybullet: bool = False,
     draw_collision_spheres: bool = False,
     run_evaluation_issac_gym: bool = False,
@@ -323,6 +324,7 @@ def experiment(
             render_joint_space_env_iters=render_joint_space_env_iters,
             render_planning_env_robot_opt_iters=render_env_robot_opt_iters,
             render_planning_env_robot_trajectories=render_env_robot_trajectories,
+            render_planning_env_robot_best_trajectory=render_env_robot_best_trajectory,
             debug=debug,
         )
 

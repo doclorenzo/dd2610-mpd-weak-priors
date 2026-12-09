@@ -73,6 +73,9 @@ def main():
     p.add_argument("--n-parallel", type=int, default=1, help="experiments run in parallel")
     p.add_argument("--device", default=default_device(), help="default: cuda:0 if there is an NVIDIA GPU, else cpu")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--render-best", action="store_true",
+                   help="also write an mp4 per context of one robot moving along the best valid trajectory "
+                        "(<results>/*-robot-best-XXX.mp4); renders the run, so use --n-contexts 1 to make one film")
     p.add_argument("--exp-name", default="inference_e1_e3")
     p.add_argument("--dry-run", action="store_true", help="only print the experiments")
     args = p.parse_args()
@@ -177,6 +180,7 @@ def main():
             render_joint_space_env_iters=False,
             render_env_robot_opt_iters=False,
             render_env_robot_trajectories=False,
+            render_env_robot_best_trajectory=args.render_best,
             render_pybullet=False,
             draw_collision_spheres=False,
             run_evaluation_issac_gym=False,

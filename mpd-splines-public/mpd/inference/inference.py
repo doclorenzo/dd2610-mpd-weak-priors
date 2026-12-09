@@ -166,6 +166,7 @@ def render_results(
     render_joint_space_env_iters=False,
     render_planning_env_robot_opt_iters=False,
     render_planning_env_robot_trajectories=False,
+    render_planning_env_robot_best_trajectory=False,
     debug=False,
     **kwargs,
 ):
@@ -278,6 +279,20 @@ def render_results(
             plot_x_trajs=True,
             video_filepath=os.path.join(results_dir, f"{base_file_name}-robot-env-{idx:03d}.mp4"),
             n_frames=max((2, results_single_plan.q_trajs_pos_iters[-1].shape[1] // 10)),
+            anim_time=args_inference.trajectory_duration,
+            filter_joint_limits_vel_acc=True,
+        )
+
+    if render_planning_env_robot_best_trajectory and q_pos_traj_best is not None:
+        # one robot on the best valid trajectory, with that trajectory drawn behind it: the file to put next to another
+        # model's file on the same start/goal context
+        planning_task.animate_robot_trajectories(
+            q_pos_trajs=q_pos_traj_best.unsqueeze(0),
+            q_pos_start=q_pos_start,
+            q_pos_goal=q_pos_goal,
+            plot_x_trajs=True,
+            video_filepath=os.path.join(results_dir, f"{base_file_name}-robot-best-{idx:03d}.mp4"),
+            n_frames=100,
             anim_time=args_inference.trajectory_duration,
             filter_joint_limits_vel_acc=True,
         )
