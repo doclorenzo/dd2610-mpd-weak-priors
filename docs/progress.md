@@ -34,7 +34,7 @@ Legend: ✅ done · 🟡 partial / needs a decision · ⬜ not started · ⛔ bl
 
 | Section | What it asks for | Status | Where the evidence is |
 | --- | --- | --- | --- |
-| §2.1 Setup | Working env, 2D data, released models | ✅ | `setup/check_install.py` all `[ok]`; smoke test 100 samples on `EnvSimple2D` |
+| §2.1 Setup | Working env, 2D data, released models | ✅ | `../setup/check_install.py` all `[ok]`; smoke test 100 samples on `EnvSimple2D` |
 | §2.2 Tasks | `EnvSimple2D`, `EnvNarrowPassageDense2D`, `EnvPlanar2Link` trained from scratch + one Panda task with released models | 🟡 | **9 of 9 2D models** trained from scratch, 600k steps each: 3 × `ddpm_bspline` + 3 × `cvae_bspline` + 3 × `ddpm_waypoints` (§3.2c). Panda row ⬜ — needs the 3D datasets (21 GB archive); released weights only |
 | §2.3 Data | Regenerate ≥1 2D dataset with OMPL RRT-Connect | ✅ | one 2D dataset regenerated (`scripts/generate_data/`): 10 000 RRT-Connect trajectories, path length 1.279 ± 0.634 against 1.286 ± 0.665 on the released set |
 | E1 (Sec. IV-D) | MPD vs CVAE / Dprior / GP+Cost / CVAE+Cost, train env + extra objects | ✅ released models · ✅ own models, every row `n=100` | `results/e1_e3_released.csv` (42 rows) and `results/e1_e3_ours_merged_n100.csv` (42 rows, all `n=100` — §3.4c, §4.2) |
@@ -530,7 +530,7 @@ It printed `42 rows; 0 not at n=100`, and the CSV has 42 distinct `(task, extra_
 table.
 
 Provenance note: the guided planners feed the FK position into the cost as `q_traj_pos_aux_fk = q_traj_pos_aux.detach()`
-(`mpd-splines-public/mpd/inference/cost_guides.py`, both call sites). That detach is uncommitted in this checkout and was
+(`../mpd-splines-public/mpd/inference/cost_guides.py`, both call sites). That detach is uncommitted in this checkout and was
 proven inert before any number above was quoted: a repeat of the patched code at 85 contexts reproduced the metrics exactly
 ("identical"), and a controlled A/B with the detach removed at 60 contexts was identical too. The ~1e-4 difference against
 the older `n=85` CSV row is attributed to the older run's memory-pressure state changing kernel/reduction choices, not to
@@ -554,9 +554,9 @@ done
 12 runs (both directions × 2 extra-object settings × 3 planners), ≈1 min each. The matched-prior rows are already in
 `results/grid_released/` (and now in `results/grid_ours/`), so E4 only needs the cross arms.
 
-Before E4 runs, sync the three uncommitted files to the cluster — `experiments/launch_inference.py` (the `--prior-task`
-flag), `mpd-splines-public/scripts/inference/inference.py` (`args_train` from `model_dir_task_reference`) and
-`experiments/aggregate_results.py` (the `prior` column). The table printed for §3.4 has **no `prior` column**, which is how
+Before E4 runs, sync the three uncommitted files to the cluster — `../experiments/launch_inference.py` (the `--prior-task`
+flag), `../mpd-splines-public/scripts/inference/inference.py` (`args_train` from `model_dir_task_reference`) and
+`../experiments/aggregate_results.py` (the `prior` column). The table printed for §3.4 has **no `prior` column**, which is how
 we know the cluster is still running the old aggregation; with the old script an E4 row is filed under the *prior's* task
 and the CSV silently loses the cross-domain label.
 Sanity check before trusting a row: the log must print `[E4] <task> with the <prior> prior: weights from .../<prior env>-...`
@@ -565,7 +565,7 @@ take effect.
 
 ### 3.6 Aggregation fix
 
-`experiments/aggregate_results.py` is patched to `torch.load(..., weights_only=False)`: on PyTorch ≥ 2.6 the new
+`../experiments/aggregate_results.py` is patched to `torch.load(..., weights_only=False)`: on PyTorch ≥ 2.6 the new
 `weights_only=True` default cannot unpickle the `DotMap` in the result files. Aggregation must run under the project
 env (base `/opt/conda` Python 3.11 has no `dotmap`).
 
@@ -688,7 +688,7 @@ planned. The B-spline rows are the `mpd`/bspline rows of §4.2; the waypoint row
 | planar2link | yes | **0.762** / 0.724 | 6.492 / **10.217** | 34.223 / **33.507** | 5.277 / 5.299 |
 
 Reading, at equal 600k steps: `valid` favours B-splines in **6/6** settings, diversity favours waypoints in **5/6**
-(`narrow2d`+extra is the exception, 12.876 vs 11.609), and waypoint path lengths run 0.5–2.7 % longer. The smoothness
+(`narrow2d`+extra is the exception, 12.876 vs 11.609), and waypoint path lengths run 0.4–4.5 % longer. The smoothness
 expectation in §2.1 of the proposal — B-splines give smoother trajectories — holds only on `narrow2d`+extra (42.606 vs
 43.644); on the other five settings the waypoint representation has the lower smoothness sum. Report that as it is: at
 600k the B-spline advantage is validity and path length, and the smoother-trajectory claim does not reproduce on these
@@ -755,17 +755,17 @@ three tasks.
   ```bash
   pdftotext -layout docs/proposal_group75.pdf /tmp/prop.txt && sed -n '/E4/,/E5/p' /tmp/prop.txt | head -80
   ```
-  Implementation also needs a `--dataset-subdir` / `--dataset-file-merged` override in `experiments/launch_train.py` plus
+  Implementation also needs a `--dataset-subdir` / `--dataset-file-merged` override in `../experiments/launch_train.py` plus
   a subsampling script: there is no `n_traj_max`, and `mpd/utils/loaders.py:176` splits all task ids. There is **no task-count ladder in the proposal** — no 500 / 2,000 / 8,000 — that was my own working
   assumption, now withdrawn. The text says only: "E4 (extension): MPD with the weak diffusion priors of [Jia+26], compared
   with the original priors", with "no additional datasets", the five [Car+25] metrics and "the code of [Jia+26] for the weak
   priors". Extraction that works: `pypdf` in the local checkout (5.2 KB of text); the cluster's `pdftotext` returns nothing.
-* **What "weak prior" means in [Jia+26]** (from `third_party/weak-diffusion-priors/README.md`): their example is
+* **What "weak prior" means in [Jia+26]** (from `../third_party/weak-diffusion-priors/README.md`): their example is
   `weak_recon.py --task inpainting --dataset celeba --model church` — the prior is trained on a **different domain** from
   the reconstruction target, and their guidance compensates for the mismatch. Mapped to planning: **plan in `narrow2d`
   with a prior trained on `simple2d`** (same `pointmass2d` state space and normalisation, different obstacle domain), with
   and without cost guidance, against the matched narrow2d prior. Training cost: zero — the three 600k priors exist.
-  **Implemented 2026-12-06**: `--prior-task` in `experiments/launch_inference.py`, plus a `model_dir_task_reference` key that
+  **Implemented 2026-12-06**: `--prior-task` in `../experiments/launch_inference.py`, plus a `model_dir_task_reference` key that
   `mpd/inference/inference.py` uses to build the planning task while the weights come from `model_dir_*` (the pickled model
   carries its own architecture, so a different control-point count fails loudly at warmup instead of silently). Two choices to
   state in the report: the planning task keeps **its own normalisation** (the dataset normaliser is built from
@@ -779,8 +779,8 @@ three tasks.
 
 ## 7. Housekeeping before any commit
 
-* `mpd_data_2d_and_models.tar.gz` (1.4 GB) is staged-by-accident material: unstage it and git-ignore `data_public/` and
+* `mpd_data_2d_and_models.tar.gz` (1.4 GB) is staged-by-accident material: unstage it and git-ignore `../data_public` and
   `.DS_Store`.
 * `results/` and `data/` stay git-ignored; the CSVs referenced here are not in the repo, so numbers quoted in the report
-  must be copied in (tables in `docs/`) rather than linked.
+  must be copied in (tables in ``) rather than linked.
 * HEAD is `766a970` on `main`; no experiment results have been committed or pushed.

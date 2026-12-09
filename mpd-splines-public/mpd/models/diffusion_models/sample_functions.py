@@ -1,3 +1,4 @@
+import os
 from functools import partial
 
 import numpy as np
@@ -90,6 +91,17 @@ def ddpm_sample_fn(
     return x + model_std * noise * noise_std, x_recon
 
 
+def _slice_batch(obj, sl, batch_size):
+    # slice the tensors that carry a per-sample dimension, leave the rest (scalars, broadcast shapes) as they are
+    if torch.is_tensor(obj):
+        if obj.ndim > 0 and obj.shape[0] == batch_size:
+            return obj[sl]
+        return obj
+    if isinstance(obj, dict):
+        return {k: _slice_batch(v, sl, batch_size) for k, v in obj.items()}
+    return obj
+
+
 @torch.enable_grad()
 def guide_gradient_steps(
     x,
@@ -112,6 +124,42 @@ def guide_gradient_steps(
     debug=False,
     **kwargs,
 ):
+    # Opt-in sample chunking (dd2610): the guide call holds one autograd graph for the whole sample batch, and on the
+    # Panda/Warehouse task that peaks above the 19.6 GiB slice at 100 samples (it OOMs, while 50 samples fit). The
+    # costs are computed per sample -- no cost, and no step of the hierarchical projection, mixes samples -- so
+    # splitting the batch gives the same numbers with a smaller peak. Set MPD_GUIDE_CHUNK_SIZE to the number of samples
+    # per call; 0 (default) keeps the upstream behaviour of one call for the whole batch.
+    batch_size = x.shape[0]
+    chunk_size = int(os.environ.get("MPD_GUIDE_CHUNK_SIZE", "0") or 0)
+    if chunk_size > 0 and batch_size > chunk_size and not return_chain_x:
+        outs = []
+        for i0 in range(0, batch_size, chunk_size):
+            sl = slice(i0, min(i0 + chunk_size, batch_size))
+            out = guide_gradient_steps(
+                x[sl],
+                t=_slice_batch(t, sl, batch_size),
+                model=model,
+                hard_conds=_slice_batch(hard_conds, sl, batch_size),
+                context_d=_slice_batch(context_d, sl, batch_size),
+                guide=guide,
+                guide_lr=guide_lr,
+                n_guide_steps=n_guide_steps,
+                max_perturb_x=max_perturb_x,
+                clip_grad=clip_grad,
+                clip_grad_rule=clip_grad_rule,
+                max_grad_norm=max_grad_norm,
+                max_grad_value=max_grad_value,
+                scale_grad_by_std=scale_grad_by_std,
+                model_var=_slice_batch(model_var, sl, batch_size),
+                compute_costs_with_xrecon=compute_costs_with_xrecon,
+                debug=debug,
+                **kwargs,
+            )
+            # nothing differentiates through the guide output (it feeds the sampling loop under torch.no_grad), so
+            # detaching here lets the graph of each chunk die before the next chunk starts
+            outs.append(out.detach())
+        return torch.cat(outs, dim=0)
+
     chain = []
 
     x_start = x.clone()
