@@ -1,7 +1,9 @@
-"""Aggregate the inference results written by experiments/launch_inference.py into E1-E3 tables.
+"""Aggregate the inference results written by experiments/launch_inference.py (E1-E3) and launch_e4.py into tables.
 
 Each experiment folder holds args_inference.yaml and one results_single_plan-XXX.pt per start/goal context.
-Per configuration (task, extra obstacles, planner, representation) we report, as in Carvalho et al. (T-RO 2025):
+Columns: task = map planned on, prior = map the model was trained on (with its learnable control points; differs from
+task in the E4 cross-map runs), steps = DDIM steps of the diffusion planners (MPD: and how many are guided).
+Per configuration we report, as in Carvalho et al. (T-RO 2025):
   success      fraction of contexts with at least one valid (collision-free, within limits) trajectory
   valid        mean fraction of valid trajectories per context
   path_length  mean path length of the valid trajectories
@@ -32,6 +34,35 @@ def _f(x):
         return math.nan
 
 
+def n_learnable_control_points(model_args):
+    """Learnable control points of a model (mpd.datasets.trajectories_dataset_bspline.adjust_bspline_number_control_points
+    for the B-spline models; the waypoint models use the same number of learnable points)."""
+    n = model_args.get("bspline_num_control_points_desired")
+    if n is None:
+        return None
+    if model_args.get("context_qs") and model_args.get("context_ee_goal_pose"):
+        n -= 1
+    elif model_args.get("context_qs"):
+        n -= 2
+    n -= 2 * bool(model_args.get("bspline_zero_vel_at_start_and_goal", True))
+    n -= 2 * bool(model_args.get("bspline_zero_acc_at_start_and_goal", True))
+    return int(math.ceil(n / 8) * 8)
+
+
+def denoising_steps(args):
+    """Number of DDIM steps (and of guided steps for MPD) of a diffusion planner, '' for the others."""
+    planner = args.get("planner_alg", "")
+    if planner == "noise_opt":
+        return str((args.get("noise_opt") or {}).get("ddim_sampling_timesteps", 4))
+    if "diffusion" not in planner and planner != "mpd":
+        return ""
+    ddim = args.get("ddim") or {}
+    k = ddim.get("ddim_sampling_timesteps", 15)
+    if planner == "mpd":
+        return f"{k} ({math.ceil(ddim.get('t_start_guide_steps_fraction', 0.3) * k)} guided)"
+    return str(k)
+
+
 def summarize(exp_dir: Path):
     args = yaml.safe_load(open(exp_dir / "args_inference.yaml"))
 
@@ -42,6 +73,7 @@ def summarize(exp_dir: Path):
     # E4 cross-domain runs: model_dir holds the prior task's weights, model_dir_task_reference the planning task
     task = _task(args.get("model_dir_task_reference") or args.get("model_dir"))
     model_task = _task(args.get("model_dir"))
+
     rows = defaultdict(list)
     for f in sorted(exp_dir.glob("results_single_plan-*.pt")):
         # Result files hold objects (DotMap, tensors), not just weights, so weights_only must be off.
@@ -55,11 +87,13 @@ def summarize(exp_dir: Path):
         rows["time"].append(_f(r.t_inference_total))
     out = dict(
         task=task,
-        extra_objects=args.get("env_id_replace") is not None,
+        prior=prior + (f" ({n_cp} cp)" if n_cp else ""),
+        extra_objects="ExtraObjects" in (env or ""),
         planner=args.get("planner_alg"),
         repr=args.get("model_selection"),
         # None for a matched prior; the prior's task name for an E4 cross-domain run
         prior_task=None if model_task == task else model_task,
+
         n_contexts=len(rows["success"]),
     )
     for k, v in rows.items():

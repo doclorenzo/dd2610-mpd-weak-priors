@@ -3,7 +3,13 @@
 mpd-splines-public/data_trajectories
 mpd-splines-public/data_trained_models
 results/
+<<<<<<< HEAD
 data_public/
+=======
+data_public
+docs/videos
+*.tar.gz
+>>>>>>> 4704fba61a46f953f2328be6ad3ebd396f344a7f
 logs/
 *.log
 
@@ -18,4 +24,9 @@ __pycache__/
 .ipynb_checkpoints/
 .vscode/
 .idea/
+<<<<<<< HEAD
 .DS_Store
+=======
+.DS_Store
+/*/.DS_Store
+>>>>>>> 4704fba61a46f953f2328be6ad3ebd396f344a7f

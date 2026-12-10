@@ -15,6 +15,7 @@ from mpd.utils.loaders import load_params_from_yaml
 from pb_ompl.pb_ompl import add_box, fit_bspline_to_path
 from scripts.generate_data.generate_trajectories import GenerateDataOMPL
 from mpd.inference.cost_guides import CostGuideManagerParametricTrajectory, NoCostException
+from mpd.inference.noise_optimization import noise_optimization
 from torch_robotics.torch_utils.torch_timer import TimerCUDA
 from torch_robotics.torch_utils.torch_utils import (
     to_numpy,
@@ -398,6 +399,11 @@ class GenerativeOptimizationPlanner:
             except NoCostException:
                 self.cost_guide = None
 
+        if args_inference.planner_alg == "noise_opt":
+            # E4 (dd2610): optimization of the initial noise of a few-step DDIM sampler (mpd/inference/noise_optimization.py)
+            assert isinstance(self.model, GaussianDiffusionModel), "noise_opt needs a diffusion model"
+            assert self.cost_guide is not None, "noise_opt needs costs"
+
         ################################################################################################################
         # Warmup the model and guide costs
         self.warmup()
@@ -526,6 +532,29 @@ class GenerativeOptimizationPlanner:
                     q_pos_start, q_pos_goal, EE_pose_goal, k=self.args_inference.n_trajectory_samples, normalized=True
                 )
                 control_points_normalized_iters = control_points_normalized[None, ...]
+
+            elif self.args_inference.planner_alg == "noise_opt":
+                # E4 (dd2610): options in the `noise_opt` section of the inference config; DDIM schedule and gradient
+                # clipping default to the ones of MPD (`ddim` section)
+                ddim_args = self.args_inference.ddim
+                noise_opt_args = dict(
+                    ddim_sampling_timesteps=4,
+                    ddim_skip_type=ddim_args.get("ddim_skip_type", "quadratic"),
+                    clip_grad=ddim_args.get("clip_grad", True),
+                    max_grad_value=ddim_args.get("max_grad_value", 1.0),
+                )
+                noise_opt_args.update(self.args_inference.get("noise_opt", {}) or {})
+                control_points_normalized_iters = noise_optimization(
+                    self.model,
+                    self.cost_guide,
+                    context_d,
+                    hard_conds,
+                    n_samples=n_trajectory_samples,
+                    horizon=self.dataset.n_learnable_control_points,
+                    results_ns=results_ns,
+                    debug=debug,
+                    **noise_opt_args,
+                )
 
             else:
                 control_points_normalized_iters = self.model.run_inference(
