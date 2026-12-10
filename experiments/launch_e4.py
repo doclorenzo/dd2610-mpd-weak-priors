@@ -5,7 +5,8 @@ very few denoising steps. Three parts, each a preset of the options below (all c
 and EnvNarrowPassageDense2D (both a 2D point mass, so their models can be swapped).
 
   cross_map            Weak = other map. Each map with its own model and with the other map's model, with and without
-                       extra obstacles, at MPD's 15 DDIM steps: diffusion prior, prior then guide, MPD. 18 runs.
+                       extra obstacles, at MPD's 15 DDIM steps: diffusion prior, prior then guide, MPD, CVAE,
+                       CVAE + cost, GP prior + cost. 36 runs.
   few_steps            Weak = 4 steps. Each map's own model with extra obstacles and 4 DDIM steps: diffusion prior, MPD
                        with cost guidance in the last 2 steps, noise optimization (noise_opt). 6 runs.
   cross_map_few_steps  Weak = both. The other map's model with extra obstacles and 4 DDIM steps, same planners as
@@ -48,11 +49,14 @@ from launch_utils import add_slurm_arg, default_device, experiment_dir, report_f
 
 # cross-map pairs: same robot (2D point mass), same workspace
 OTHER_MAP = {"simple2d": "narrow2d", "narrow2d": "simple2d"}
-PLANNERS = ["diffusion_prior", "diffusion_prior_then_guide", "mpd", "noise_opt", "gp_prior_then_guide"]
-E1_PLANNERS = ["diffusion_prior", "diffusion_prior_then_guide", "mpd", "gp_prior_then_guide"]
+PLANNERS = ["diffusion_prior", "diffusion_prior_then_guide", "mpd", "noise_opt", "gp_prior_then_guide",
+            "cvae", "cvae_prior_then_guide"]
+E1_PLANNERS = ["diffusion_prior", "diffusion_prior_then_guide", "mpd", "gp_prior_then_guide", "cvae",
+               "cvae_prior_then_guide"]
 PARTS = {
     "cross_map": dict(tasks=["simple2d", "narrow2d"], priors=["own", "other"], extra_objects=["false", "true"],
-                      planners=["diffusion_prior", "diffusion_prior_then_guide", "mpd"],
+                      planners=["diffusion_prior", "diffusion_prior_then_guide", "mpd", "cvae",
+                                "cvae_prior_then_guide", "gp_prior_then_guide"],
                       ddim_steps=15, guided_steps=None),
     "few_steps": dict(tasks=["simple2d", "narrow2d"], priors=["own"], extra_objects=["true"],
                       planners=["diffusion_prior", "mpd", "noise_opt"],
@@ -93,6 +97,9 @@ def main():
     p.add_argument("--model-dir", action="append", default=[], metavar="TASK=PATH",
                    help="use this diffusion B-spline model for TASK (folder with args.yaml and checkpoints/), e.g. "
                         "the 24-control-point EnvSimple2D model. Default: released models")
+    p.add_argument("--cvae-dir", action="append", default=[], metavar="TASK=PATH",
+                   help="use this CVAE model for TASK (folder with args.yaml and checkpoints/) with the cvae planners, "
+                        "e.g. the model trained in E1 for that map. Default: released models")
     p.add_argument("--cfg-dir", default=str(INFERENCE_DIR / "cfgs"), help="folder with the base inference configs")
     p.add_argument("--n-contexts", type=int, default=100)
     p.add_argument("--n-samples", type=int, default=100)
@@ -121,6 +128,13 @@ def main():
             sys.exit(f"--model-dir {item}: expected TASK=PATH with PATH/args.yaml")
         model_override[task] = str(Path(path).resolve())
 
+    cvae_override = {}
+    for item in args.cvae_dir:
+        task, _, path = item.partition("=")
+        if task not in TASKS or not (Path(path) / "args.yaml").exists():
+            sys.exit(f"--cvae-dir {item}: expected TASK=PATH with PATH/args.yaml")
+        cvae_override[task] = str(Path(path).resolve())
+
     def load_cfg(task):
         """Base inference config of a task, with its diffusion B-spline model (released or --model-dir)."""
         with open(args.cfg_dir / TASKS[task][0]) as fp:
@@ -130,6 +144,8 @@ def main():
                 cfg[k] = os.path.expandvars(cfg[k])
         if task in model_override:
             cfg["model_dir_ddpm_bspline"] = model_override[task]
+        if task in cvae_override:
+            cfg["model_dir_cvae_bspline"] = cvae_override[task]
         with open(Path(cfg["model_dir_ddpm_bspline"]) / "args.yaml") as fp:
             dataset_subdir = yaml.safe_load(fp)["dataset_subdir"]
         return cfg, dataset_subdir

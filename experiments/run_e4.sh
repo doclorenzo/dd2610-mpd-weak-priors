@@ -31,7 +31,7 @@ echo "24-control-point EnvSimple2D model: $SIMPLE2D_24"
 # Runs that E1 already contains (released NarrowPassage model on its own map at 15 steps) are skipped.
 
 # 2. weak = other map: each map with its own and with the other map's model, with and without extra obstacles,
-#    15 steps (diffusion prior, prior then guide, MPD). 18 runs.
+#    15 steps (diffusion prior, prior then guide, MPD, CVAE, CVAE + cost, GP prior + cost). 36 runs.
 python experiments/launch_e4.py --part cross_map --model-dir "simple2d=$SIMPLE2D_24" --n-contexts "$N_CONTEXTS" \
     --n-parallel "$PARALLEL" ${E4_EXTRA[@]+"${E4_EXTRA[@]}"}
 
