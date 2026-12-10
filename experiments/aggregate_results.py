@@ -65,8 +65,8 @@ def denoising_steps(args):
 
 
 def _env_short(x):
-    """"EnvNarrowPassageDense2DExtraObjectsV00" / "EnvSimple2D-RobotPointMass2D" -> "EnvNarrowPassageDense2D" /
-    "EnvSimple2D": the map name alone, which both the environment ids and the dataset subdirs start with."""
+    """EnvNarrowPassageDense2DExtraObjectsV00 / EnvSimple2D-RobotPointMass2D / EnvSimple2D -> EnvNarrowPassageDense2D /
+    EnvSimple2D: the map name alone, which both the environment ids and the dataset subdirs start with."""
     m = re.search(r"(Env[A-Za-z0-9]+?)(?:ExtraObjects|-[A-Za-z]|$)", x or "")
     return m.group(1) if m else ""
 
@@ -90,7 +90,7 @@ def summarize(exp_dir: Path):
         m = re.search(r"dataset_subdir___([^/]+)", path or "")
         return _env_short(m.group(1)) if m else ""
 
-    # weights: model_dir (older runs) or the model key of the representation used (E4, whose configs are the prior's)
+    # weights: the model key of the representation used (E4 puts the prior's model there)
     model_dir = _model_dir(args)
     # map planned on: env_id_replace holds the planning environment (E4 always sets it); older cross-domain runs keep
     # it in model_dir_task_reference, the planning task's own model folder
@@ -99,8 +99,8 @@ def summarize(exp_dir: Path):
     # map of the weights: for E4 the model of the prior's map
     model_task = _subdir_env(model_dir) or task
 
-    # learnable control points of the model that is used: they are in the training args saved next to the weights
-    # control points of the model: the model folders name them (.../bspline_num_control_points_desired___18/...)
+    # control points of the model: its folders name them (.../bspline_num_control_points_desired___18/...), the trained
+    # models of launch_train.py do not, so fall back to the training args next to the weights
     m_cp = re.search(r"bspline_num_control_points_desired___(\d+)", model_dir)
     n_cp = int(m_cp.group(1)) if m_cp else None
     if n_cp is None:
