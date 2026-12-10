@@ -293,6 +293,7 @@ def render_results(
             path_positions = q_pos_traj_best
         else:
             path_positions = planning_task.robot.get_EE_position(q_pos_traj_best)
+
         planning_task.animate_robot_trajectories(
             q_pos_trajs=q_pos_traj_best.unsqueeze(0),
             q_pos_start=q_pos_start,
@@ -300,7 +301,7 @@ def render_results(
             path_positions=path_positions,
             # no trajectory overlay: the planar-link renderer draws one arm per trajectory point, so that static fan
             # fills the frame and hides the moving arm (the film then looks frozen)
-            plot_x_trajs=False,
+            plot_x_trajs=True,
             # a two-link arm drawn with the default 2 pt lines at 720x540 is easy to mistake for a still image
             linewidth=5,
             ee_size=20,
@@ -310,6 +311,7 @@ def render_results(
             anim_time=args_inference.trajectory_duration,
             # no filter_joint_limits_vel_acc here: it reaches render_robot_trajectories, which compares against
             # robot.dq_max, and the planar-link robots have no velocity limit (dq_max is None)
+            filter_joint_limits_vel_acc=True,
         )
 
     if debug:

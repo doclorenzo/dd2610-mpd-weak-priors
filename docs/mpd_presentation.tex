@@ -1,0 +1,533 @@
+\documentclass[10pt,aspectratio=169]{beamer}
+
+\usetheme[progressbar=frametitle, numbering=fraction]{metropolis}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,shapes.geometric}
+
+% --- KTH colours -------------------------------------------------------------
+\definecolor{kthblue}{HTML}{004791}
+\definecolor{kthlight}{HTML}{6298D2}
+\definecolor{kthsand}{HTML}{EBE5E0}
+\definecolor{todo}{HTML}{C0392B}
+\setbeamercolor{frametitle}{bg=kthblue, fg=white}
+\setbeamercolor{progress bar}{fg=kthlight, bg=kthsand}
+\setbeamercolor{title separator}{fg=kthlight}
+\setbeamercolor{alerted text}{fg=kthblue}
+\setbeamercolor{block title}{bg=kthsand, fg=kthblue}
+\setbeamercolor{block body}{bg=kthsand!40}
+
+\newcommand{\TODO}[1]{\textcolor{todo}{\textbf{[TODO:} #1\textbf{]}}}
+\newcommand{\tbd}{\textcolor{todo}{\textbf{?}}}
+\newcommand{\btau}{\bm{\tau}}
+\newcommand{\bw}{\mathbf{w}}
+\newcommand{\bx}{\mathbf{x}}
+\newcommand{\by}{\mathbf{y}}
+\newcommand{\bc}{\mathbf{c}}
+\newcommand{\N}{\mathcal{N}}
+
+\title{Motion Planning with Weak Diffusion Priors}
+\subtitle{Implementation and Analysis of how Weak Diffusion Priors perform in Motion Planning tasks}
+\author{Lorenzo Manno \and Laura M\textsuperscript{a} Quir\'os}
+\institute{DD2610 Deep Learning, Advanced Course}
+\date{December 2026}
+
+\begin{document}
+
+% =============================================================================
+\maketitle
+
+\begin{frame}{Outline}
+  \tableofcontents
+\end{frame}
+
+% =============================================================================
+\section{Background}
+
+\begin{frame}{What is a diffusion model?}
+  \small
+  Adding noise means:
+  \[
+    \bx_t = \sqrt{\bar\alpha_t}\,\bx_0 + \sqrt{1-\bar\alpha_t}\,\bm{\epsilon},
+    \qquad \bm{\epsilon} \sim \N(\mathbf{0}, \mathbf{I}), \quad t = 1,\dots,T .
+  \]
+  \textbf{Idea:} build a \alert{denoiser}. The network learns to recover the original input from a copy
+  corrupted by Gaussian noise, at many noise levels $t$ (the level $t$ is also an input to the network).
+
+  \vspace{0.2cm}
+  \centering
+  \resizebox{0.95\textwidth}{!}{%
+  \begin{tikzpicture}[
+      font=\small,
+      box/.style={draw=kthblue, thick, rounded corners=2pt, minimum height=0.8cm, align=center, fill=white},
+      nn/.style={box, fill=kthblue, text=white, minimum width=1.6cm},
+      arr/.style={-{Latex}, thick},
+    ]
+    \node[box, fill=kthsand] (x0) at (0,0) {clean\\ $\bx_0$};
+    \node[box] (xt) at (3.0,0) {noisy input\\ $\bx_t$};
+    \node[nn]  (net) at (6.0,0) {NN\\ $\bm{\epsilon}_\theta(\bx_t, t)$};
+    \node[box] (eps) at (9.0,0) {predicted noise\\ $\hat{\bm{\epsilon}}$};
+    \node[box, fill=kthsand] (xh) at (12.2,0) {recovered\\ $\hat\bx_0$};
+    \draw[arr, gray] (x0) -- node[above, font=\scriptsize]{add noise} (xt);
+    \draw[arr] (xt) -- (net);
+    \draw[arr] (net) -- (eps);
+    \draw[arr] (eps) -- node[above, font=\scriptsize]{remove} (xh);
+  \end{tikzpicture}}
+
+  \vspace{0.1cm}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \textbf{Training:} regress the noise in the input
+    \[
+      \mathcal{L}(\theta) = \mathbb{E}_{t,\bx_0,\bm{\epsilon}}
+      \big\| \bm{\epsilon} - \bm{\epsilon}_\theta(\bx_t, t) \big\|^2
+    \]
+    \column{0.48\textwidth}
+    \textbf{Denoising:} remove the predicted noise
+    \[
+      \hat\bx_0 = \frac{\bx_t - \sqrt{1-\bar\alpha_t}\,\bm{\epsilon}_\theta(\bx_t, t)}{\sqrt{\bar\alpha_t}}
+    \]
+  \end{columns}
+  \raggedright
+  \textbf{Inference:} start from pure noise $\bx_T \sim \N(\mathbf{0},\mathbf{I})$ and denoise iteratively, a little at each step.
+  DDPM uses as many steps as noising steps ($T \approx 1000$); later samplers (e.g.\ DDIM) need far fewer
+  (15 in MPD), with the same trained network.
+\end{frame}
+
+\begin{frame}{What does it mean to use a diffusion model as a prior?}
+  A trained diffusion model knows what plausible data looks like: its output acts as a \alert{prior}.
+
+  \vspace{0.2cm}
+  \textbf{Idea:} keep the model fixed and \alert{modify its output} so that it also satisfies something new,
+  obtaining a new result, the \alert{posterior}:
+  \[
+    \underbrace{p(\bx \mid \mathcal{O})}_{\text{posterior: new result}} \;\propto\;
+    \underbrace{p(\mathcal{O} \mid \bx)}_{\text{new requirement}}\;
+    \underbrace{p(\bx)}_{\text{prior: diffusion model}}
+  \]
+
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \begin{block}{During the denoising steps}
+      e.g.\ \textbf{guidance}: at every step, push the sample towards
+      what satisfies the requirement
+    \end{block}
+    \column{0.48\textwidth}
+    \begin{block}{After generation}
+      e.g.\ refine or optimise the generated sample so that it satisfies
+      the requirement
+    \end{block}
+  \end{columns}
+
+  \vspace{0.3cm}
+  $\Rightarrow$ \textbf{no retraining}: the new requirement enters only at \alert{inference time}.
+\end{frame}
+
+% =============================================================================
+\section{Motion Planning Diffusion (MPD)}
+
+\begin{frame}{MPD: reference}
+  \begin{block}{Paper}
+    J.~Carvalho, A.~T.~Le, P.~Kicki, D.~Koert, J.~Peters.\\
+    \textbf{Motion Planning Diffusion: Learning and Adapting Robot Motion Planning with Diffusion Models.}\\
+    \emph{IEEE Transactions on Robotics (T-RO)}, 2025. \quad arXiv:2412.19948
+  \end{block}
+  \vspace{0.3cm}
+  \begin{itemize}
+    \item Project page: \url{https://sites.google.com/view/motionplanningdiffusion}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{MPD: idea}
+  \small
+  \textbf{Problem.} With Optimisation-based planners,it is difficult to find a good initial trajectory, which is typically a straight line or generated
+  through a Gaussian process. Sampling-based planners are slow and non-smooth.
+
+  \textbf{Idea.} Teach a diffusion model what a good trajectory looks like and use it as a \alert{prior},
+  then adapt it to new requirements through \alert{cost guidance}. Instead of starting from a straight line,
+  the planner already starts from a \alert{plausible trajectory}.
+
+  \begin{columns}[T]
+    \column{0.5\textwidth}
+    \begin{block}{Offline: learn the prior}
+      \begin{itemize}
+        \item Dataset of solved problems with context $\bc$ (start, goal) and the trajectory as B-spline control points $\bw$
+        \item Train conditional diffusion model $p_\theta(\bw \mid \bc)$
+      \end{itemize}
+    \end{block}
+    \column{0.5\textwidth}
+    \begin{block}{Online: plan}
+      \begin{itemize}
+        \item Sample a \alert{batch} of trajectories
+        \item In the last denoising steps, add cost gradients:
+              \[
+                \tilde{\bm\mu}_t = \bm\mu_\theta - \eta\, \nabla_{\bw} C(\bw)\big|_{\bw = \bm\mu_\theta(\bw_t, t, \bc)}
+              \]
+        \item Filter for validity, return the best
+      \end{itemize}
+    \end{block}
+  \end{columns}
+  {\footnotesize $C = w_{\text{vel}}C_{\text{vel}} + w_{\text{acc}}C_{\text{acc}} + w_{\text{coll}}C_{\text{coll}}
+  + w_{\text{jl}}C_{\text{jl}} + w_{\text{ee}}C_{\text{ee}}$ \quad
+  (vel., acc., collision, joint limits, EE goal)}
+\end{frame}
+
+\begin{frame}{MPD: architecture}
+  \centering
+  \includegraphics[width=\textwidth]{figures/mpd_architecture.png}
+\end{frame}
+
+\begin{frame}{MPD: data generation and environments}
+  \small
+  \begin{columns}[T]
+    \column{0.44\textwidth}
+    \textbf{Data generation}
+    \begin{itemize}\footnotesize
+      \item Training data obtained with RRT-Connect
+      \item Each path is fitted with a B-spline, to obtain the control points used for training
+    \end{itemize}
+
+    \column{0.54\textwidth}
+    \textbf{Environments / robots}
+    \begin{itemize}\footnotesize
+      \item 2D point mass: \texttt{Simple2D}, \texttt{NarrowPassageDense2D}
+      \item Planar 2-link / 4-link arms
+      \item 7-DoF Panda: \texttt{Spheres3D}, \texttt{Warehouse}
+      \item Real pick-and-place from kinesthetic demonstrations
+    \end{itemize}
+  \end{columns}
+
+  \vspace{0.1cm}
+  \centering
+  \includegraphics[width=0.9\textwidth]{figures/mpd_environments.png}
+\end{frame}
+
+% =============================================================================
+\section{Our replication}
+
+\begin{frame}{Our work: replicating MPD}
+    \textbf{What we did}
+    \begin{itemize}\small
+      \item Implementation: started from the official code, adapted where needed
+      \item Retrained all models, apart from the 3D model (too large to retrain)
+      \item Re-ran the paper's experiments:
+      \begin{itemize}\small
+        \item Experiment 1: MPD vs.\ the baselines (CVAE, Dprior, GP prior, Dprior + cost),
+              in the training environments and with additional obstacles
+        \item Experiment 2: MPD vs.\ sampling from the prior and then optimising the cost
+        \item Experiment 3: B-spline vs.\ waypoint trajectory representation
+      \end{itemize}
+    \end{itemize}
+    \textbf{Observations}
+    \begin{itemize}\small
+      \item \TODO{what matched the paper}
+      \item \TODO{what did not, and why}
+    \end{itemize}
+
+\end{frame}
+
+\begin{frame}{MPD: testing protocol and metrics}
+  \begin{columns}[T]
+    \column{0.42\textwidth}
+    \textbf{Protocol}
+    \begin{itemize}\small
+      \item 100 test start/goal pairs; for each, a batch of 100 trajectories generated in parallel
+      \item DDIM sampling, 15 steps
+      \item Baselines:
+      \begin{itemize}\small
+        \item GP prior + cost
+        \item CVAE, CVAE + cost
+        \item Dprior, Dprior + cost
+      \end{itemize}
+    \end{itemize}
+
+    \column{0.56\textwidth}
+    \textbf{Metrics} {\footnotesize (per test context, over the batch)}
+    \begin{itemize}\small
+      \item \textbf{Success}: at least one trajectory is collision-free and within joint limits
+      \item \textbf{Fraction valid}: \% of trajectories that are collision-free and within joint limits
+      \item \textbf{Diversity}: Vendi score over valid trajectories (higher $=$ more modes)
+      
+    \end{itemize}
+  \end{columns}
+\end{frame}
+
+
+\begin{frame}{Results: \texttt{EnvSimple2D}}
+  \small
+  \textbf{E1: comparison with the baselines}
+  \begin{columns}[T,onlytextwidth]
+    \column{0.49\textwidth}
+    {\footnotesize Training environment}\\[0.05cm]
+    \scriptsize
+    \setlength{\tabcolsep}{3pt}
+    \begin{tabular}{@{}lcccccc@{}}
+      \toprule
+      & \multicolumn{2}{c}{Success [\%]} & \multicolumn{2}{c}{Valid [\%]} & \multicolumn{2}{c}{Diversity} \\
+      \cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(l){6-7}
+      Method & Paper & Ours & Paper & Ours & Paper & Ours \\
+      \midrule
+      GP prior + cost & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      CVAE & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      Dprior & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      Dprior + cost & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      MPD & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      \bottomrule
+    \end{tabular}
+
+    \column{0.49\textwidth}
+    {\footnotesize With additional obstacles}\\[0.05cm]
+    \scriptsize
+    \setlength{\tabcolsep}{3pt}
+    \begin{tabular}{@{}lcccccc@{}}
+      \toprule
+      & \multicolumn{2}{c}{Success [\%]} & \multicolumn{2}{c}{Valid [\%]} & \multicolumn{2}{c}{Diversity} \\
+      \cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(l){6-7}
+      Method & Paper & Ours & Paper & Ours & Paper & Ours \\
+      \midrule
+      GP prior + cost & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      CVAE & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      Dprior & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      Dprior + cost & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      MPD & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      \bottomrule
+    \end{tabular}
+  \end{columns}
+
+  \vspace{0.3cm}
+  \begin{columns}[T,onlytextwidth]
+    \column{0.49\textwidth}
+    \textbf{E2: guidance vs.\ optimise after}\\[0.1cm]
+    \scriptsize
+    \setlength{\tabcolsep}{3pt}
+    \begin{tabular}{@{}lcccc@{}}
+      \toprule
+      & \multicolumn{2}{c}{Success [\%]} & \multicolumn{2}{c}{Valid [\%]} \\
+      \cmidrule(lr){2-3}\cmidrule(l){4-5}
+      & Paper & Ours & Paper & Ours \\
+      \midrule
+      Dprior + cost & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      MPD & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      \bottomrule
+    \end{tabular}
+
+    \column{0.49\textwidth}
+    \textbf{E3: B-spline vs.\ waypoints}\\[0.1cm]
+    \scriptsize
+    \setlength{\tabcolsep}{3pt}
+    \begin{tabular}{@{}lcccc@{}}
+      \toprule
+      & \multicolumn{2}{c}{Smoothness} & \multicolumn{2}{c}{Valid [\%]} \\
+      \cmidrule(lr){2-3}\cmidrule(l){4-5}
+      & Paper & Ours & Paper & Ours \\
+      \midrule
+      B-spline & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      Waypoints & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      \bottomrule
+    \end{tabular}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Results: \texttt{EnvNarrowPassageDense2D}}
+  \small
+  \textbf{E1: comparison with the baselines}
+  \begin{columns}[T,onlytextwidth]
+    \column{0.49\textwidth}
+    {\footnotesize Training environment}\\[0.05cm]
+    \scriptsize
+    \setlength{\tabcolsep}{3pt}
+    \begin{tabular}{@{}lcccccc@{}}
+      \toprule
+      & \multicolumn{2}{c}{Success [\%]} & \multicolumn{2}{c}{Valid [\%]} & \multicolumn{2}{c}{Diversity} \\
+      \cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(l){6-7}
+      Method & Paper & Ours & Paper & Ours & Paper & Ours \\
+      \midrule
+      GP prior + cost & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      CVAE & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      Dprior & 95 & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      Dprior + cost & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      MPD & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      \bottomrule
+    \end{tabular}
+
+    \column{0.49\textwidth}
+    {\footnotesize With additional obstacles}\\[0.05cm]
+    \scriptsize
+    \setlength{\tabcolsep}{3pt}
+    \begin{tabular}{@{}lcccccc@{}}
+      \toprule
+      & \multicolumn{2}{c}{Success [\%]} & \multicolumn{2}{c}{Valid [\%]} & \multicolumn{2}{c}{Diversity} \\
+      \cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(l){6-7}
+      Method & Paper & Ours & Paper & Ours & Paper & Ours \\
+      \midrule
+      GP prior + cost & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      CVAE & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      Dprior & 8 & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      Dprior + cost & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      MPD & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      \bottomrule
+    \end{tabular}
+  \end{columns}
+
+  \vspace{0.3cm}
+  \begin{columns}[T,onlytextwidth]
+    \column{0.49\textwidth}
+    \textbf{E2: guidance vs.\ optimise after}\\[0.1cm]
+    \scriptsize
+    \setlength{\tabcolsep}{3pt}
+    \begin{tabular}{@{}lcccc@{}}
+      \toprule
+      & \multicolumn{2}{c}{Success [\%]} & \multicolumn{2}{c}{Valid [\%]} \\
+      \cmidrule(lr){2-3}\cmidrule(l){4-5}
+      & Paper & Ours & Paper & Ours \\
+      \midrule
+      Dprior + cost & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      MPD & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      \bottomrule
+    \end{tabular}
+
+    \column{0.49\textwidth}
+    \textbf{E3: B-spline vs.\ waypoints}\\[0.1cm]
+    \scriptsize
+    \setlength{\tabcolsep}{3pt}
+    \begin{tabular}{@{}lcccc@{}}
+      \toprule
+      & \multicolumn{2}{c}{Smoothness} & \multicolumn{2}{c}{Valid [\%]} \\
+      \cmidrule(lr){2-3}\cmidrule(l){4-5}
+      & Paper & Ours & Paper & Ours \\
+      \midrule
+      B-spline & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      Waypoints & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+      \bottomrule
+    \end{tabular}
+
+  \end{columns}
+
+  \vspace{0.15cm}
+  {\footnotesize \textbf{\alert{Deviation from the paper}} (mean relative deviation, over all environments and models we tested):\;
+  $\Delta = \frac{1}{N}\sum_{i}\frac{|\text{ours}_i - \text{paper}_i|}{\text{paper}_i}\times 100\% = \tbd{}\,\%$}
+\end{frame}
+
+% =============================================================================
+\section{Weak diffusion priors}
+
+\begin{frame}{Weak diffusion priors: reference}
+  \begin{block}{Paper}
+    J.~Jia, W.~Yuan, S.~Liu, L.~Shen, G.~Wang.\\
+    \textbf{Weak Diffusion Priors Can Still Achieve Strong Inverse-Problem Performance.}\\
+    \emph{International Conference on Machine Learning (ICML)}, 2026 -- spotlight.
+    \quad arXiv:2601.22443
+  \end{block}
+  \vspace{0.3cm}
+  \begin{itemize}
+    \item Motivating question: \emph{can a diffusion model trained on bedrooms recover human faces?}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{What is a weak prior?}
+  The paper defines a weak prior as a diffusion prior that has one or both of these two characteristics:
+  \vspace{0.2cm}
+  \begin{block}{Low fidelity}
+    Few-step generator (e.g.\ 1--4 DDIM steps): unconditional samples look poor
+  \end{block}
+  \begin{block}{Domain mismatch}
+    Trained on data different from the target (bedrooms $\to$ faces, faces $\to$ bedrooms)
+  \end{block}
+
+\includegraphics[width=0.9\textwidth]{mpd_presentation/figures/Screenshot from 2026-12-09 13-57-06.png}
+
+\end{frame}
+
+\begin{frame}{Weak priors: contributions and findings}
+  \small
+    \textbf{Contributions and findings}
+    \begin{enumerate}\footnotesize
+      \item Empirical study across different tasks
+      \item Weak priors are often \alert{nearly as good} as strong in-domain priors
+      \item \textbf{Succeed} when measurements are informative (e.g.\ random inpainting with many observed
+            pixels): the data pins down the solution, and the prior only fills in local details\\
+            \textbf{Fail} when there are few effective measurements (box inpainting, large-factor super-resolution):
+            large regions are unconstrained, the result depends on the prior, and a weak prior produces
+            inconsistent structures
+      \item Algorithmic refinements: \texttt{AdamSphere} optimiser, \texttt{HoldoutTopK} early stopping
+    \end{enumerate}
+
+\end{frame}
+
+% =============================================================================
+\section{Our extension}
+
+\begin{frame}{Idea}
+  \textbf{Experiment 4:} generate trajectories with \alert{weak priors}.
+
+  \vspace{0.3cm}
+  \textbf{Why}
+  \begin{itemize}\small
+    \item MPD's own limitation: it targets fixed environments, and its results do not easily generalise
+          (generalising across environments would need much more data)
+    \item The weak-priors paper shows that a prior that does not match the problem can still work well
+  \end{itemize}
+
+  \vspace{0.2cm}
+  \textbf{How}
+  \begin{itemize}\small
+    \item Test all three kinds of weak prior: mismatched prior, few denoising steps, and both together
+    \item Also try \alert{noise optimization}, where it is affordable
+    \item Compare the results with the matched MPD setting
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Experiment 4: details}
+  \small
+  {\footnotesize Maps: \texttt{Simple2D}, \texttt{NarrowPassageDense2D}}
+  \begin{itemize}\small
+    \item Retrained the \texttt{Simple2D} prior with 24 B-spline control points (instead of 16),
+          to match the \texttt{NarrowPassage} model and make the priors swappable
+    \item \textbf{4a, domain mismatch:} swap the priors between the two maps;
+          same MPD pipeline.
+    \item \textbf{4b, low fidelity:} matched priors, only $4$ denoising steps, with cost guidance at every step
+    \item \textbf{4c, weakest prior:} both, swapped priors and 4 steps
+    \item Methods: MPD, Dprior + cost, CVAE, CVAE + cost, GP prior + cost, and our \alert{noise optimization}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Noise optimization}
+  \small
+  \textbf{Why} (our hypotheses)
+  \begin{itemize}\small
+    \item As in the weak-priors paper, few denoising steps and small 2D models should make
+          backpropagating through the generator affordable at inference time
+    \item It can find a good \alert{initial solution} from the prior with a gradient-based search;
+          if the result is not good enough, MPD guidance could then be applied on top of it
+    \item \alert{No new training, no new data}: an existing (even mismatched) prior is reused instead of training a new
+          or larger diffusion prior, which is a step towards generalisation
+  \end{itemize}
+
+  \vspace{0.2cm}
+  \begin{columns}[T,onlytextwidth]
+    \column{0.55\textwidth}
+    \textbf{How}
+    \begin{enumerate}\small
+      \item Generate a trajectory with the 4-step prior $G_\theta$ (no guidance)
+      \item Evaluate the cost $C$ on the result
+      \item Backpropagate through the network and all 4 steps to the initial noise $\mathbf{z}$
+      \item Update $\mathbf{z}$ and repeat a few iterations
+    \end{enumerate}
+    \column{0.42\textwidth}
+    \[
+      \mathbf{z} \leftarrow \mathbf{z} - \eta\, \nabla_{\mathbf{z}}\, C\big(G_\theta(\mathbf{z})\big)
+    \]
+    \textbf{Optimiser:} \texttt{AdamSphere} (from the weak-priors paper, our own implementation)\\[0.1cm]
+    \textbf{Stopping:} keep the best result (lowest cost) instead of their \texttt{HoldoutTopK}
+  \end{columns}
+\end{frame}
+
+
+\begin{frame}{Results}
+\end{frame}
+
+\begin{frame}{Conclusion}
+\end{frame}
+
+\end{document}

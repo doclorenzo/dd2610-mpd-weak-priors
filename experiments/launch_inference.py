@@ -192,6 +192,8 @@ def main():
             cfg_inference_path=str(cfg_path),
             selection_start_goal="validation",
             n_start_goal_states=args.n_contexts,
+            # args is only available here, inside main(): it must not go into the module-level FIXED_RUN_ARGS
+            render_env_robot_best_trajectory=args.render_best,
             device=args.device,
             **FIXED_RUN_ARGS,
         )
