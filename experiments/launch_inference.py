@@ -55,7 +55,6 @@ FIXED_RUN_ARGS = dict(
     render_joint_space_env_iters=False,
     render_env_robot_opt_iters=False,
     render_env_robot_trajectories=False,
-    render_env_robot_best_trajectory=args.render_best,
     render_pybullet=False,
     draw_collision_spheres=False,
     run_evaluation_issac_gym=False,
