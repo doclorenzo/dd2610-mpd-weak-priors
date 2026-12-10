@@ -15,6 +15,7 @@ Usage:  python experiments/aggregate_results.py results/<exp folder> [--csv out.
 """
 import argparse
 import math
+import os
 import re
 from collections import defaultdict
 from pathlib import Path
@@ -63,16 +64,50 @@ def denoising_steps(args):
     return str(k)
 
 
+def _env_short(x):
+    """"EnvNarrowPassageDense2DExtraObjectsV00" / "EnvSimple2D-RobotPointMass2D" -> "EnvNarrowPassageDense2D" /
+    "EnvSimple2D": the map name alone, which both the environment ids and the dataset subdirs start with."""
+    m = re.search(r"(Env[A-Za-z0-9]+?)(?:ExtraObjects|-[A-Za-z]|$)", x or "")
+    return m.group(1) if m else ""
+
+
+def _model_dir(args):
+    """Folder of the weights the run used: the model key of the representation (model_selection). E4 puts the prior's
+    model there, because it loads the prior's config. Not model_dir: inference.py uses that one (or
+    model_dir_task_reference) as the planning task reference, i.e. the task's own model."""
+    key = "model_dir_" + {"bspline": "ddpm_bspline", "waypoints": "ddpm_waypoints", "cvae": "cvae_bspline"}.get(
+        str(args.get("model_selection", "")), "ddpm_bspline")
+    for k in (key, "model_dir_ddpm_bspline", "model_dir_ddpm_waypoints", "model_dir_cvae_bspline", "model_dir"):
+        if args.get(k):
+            return os.path.expandvars(str(args[k]))
+    return ""
+
+
 def summarize(exp_dir: Path):
     args = yaml.safe_load(open(exp_dir / "args_inference.yaml"))
 
-    def _task(model_dir):
-        m = re.search(r"dataset_subdir___([^/]+)", model_dir or "")
-        return m.group(1).split("-joint_joint")[0] if m else "?"
+    def _subdir_env(path):
+        m = re.search(r"dataset_subdir___([^/]+)", path or "")
+        return _env_short(m.group(1)) if m else ""
 
-    # E4 cross-domain runs: model_dir holds the prior task's weights, model_dir_task_reference the planning task
-    task = _task(args.get("model_dir_task_reference") or args.get("model_dir"))
-    model_task = _task(args.get("model_dir"))
+    # weights: model_dir (older runs) or the model key of the representation used (E4, whose configs are the prior's)
+    model_dir = _model_dir(args)
+    # map planned on: env_id_replace holds the planning environment (E4 always sets it); older cross-domain runs keep
+    # it in model_dir_task_reference, the planning task's own model folder
+    task = (_env_short(args.get("env_id_replace")) or _subdir_env(args.get("model_dir_task_reference"))
+            or _subdir_env(model_dir) or "?")
+    # map of the weights: for E4 the model of the prior's map
+    model_task = _subdir_env(model_dir) or task
+
+    # learnable control points of the model that is used: they are in the training args saved next to the weights
+    # control points of the model: the model folders name them (.../bspline_num_control_points_desired___18/...)
+    m_cp = re.search(r"bspline_num_control_points_desired___(\d+)", model_dir)
+    n_cp = int(m_cp.group(1)) if m_cp else None
+    if n_cp is None:
+        model_args_path = Path(model_dir) / "args.yaml"
+        if model_dir and model_args_path.exists():
+            with open(model_args_path) as fp:
+                n_cp = n_learnable_control_points(yaml.safe_load(fp) or {})
 
     rows = defaultdict(list)
     for f in sorted(exp_dir.glob("results_single_plan-*.pt")):
@@ -87,9 +122,11 @@ def summarize(exp_dir: Path):
         rows["time"].append(_f(r.t_inference_total))
     out = dict(
         task=task,
-        prior=prior + (f" ({n_cp} cp)" if n_cp else ""),
-        extra_objects="ExtraObjects" in (env or ""),
+        prior=model_task + (f" (N={n_cp})" if n_cp else ""),
+        # the map of the extra-obstacle variants is in the environment id ("...ExtraObjectsV00")
+        extra_objects="ExtraObjects" in (str(args.get("env_id_replace")) if args.get("env_id_replace") else ""),
         planner=args.get("planner_alg"),
+        steps=denoising_steps(args),
         repr=args.get("model_selection"),
         # None for a matched prior; the prior's task name for an E4 cross-domain run
         prior_task=None if model_task == task else model_task,
@@ -114,15 +151,16 @@ def main():
     if not summaries:
         print("no results found")
         return
-    summaries.sort(key=lambda s: (s["task"], str(s["prior_task"]), s["extra_objects"], s["planner"], s["repr"]))
+    summaries.sort(key=lambda s: (s["task"], str(s["prior_task"]), s["extra_objects"], s["planner"], s["steps"],
+                                  s["repr"]))
 
     cols = ["success", "valid", "path_length", "smoothness", "diversity", "time"]
-    header = "| task | prior | extra obst. | planner | repr | n | " + " | ".join(cols) + " |"
+    header = "| task | prior | extra obst. | planner | steps | repr | n | " + " | ".join(cols) + " |"
     print(header)
-    print("|" + "---|" * (6 + len(cols)))
+    print("|" + "---|" * (7 + len(cols)))
     for s in summaries:
         vals = [f"{s[c]:.3f} ± {s[c + '_std']:.3f}" if c != "success" else f"{s[c]:.2f}" for c in cols]
-        print(f"| {s['task']} | {s['prior_task'] or 'matched'} | {s['extra_objects']} | {s['planner']} | "
+        print(f"| {s['task']} | {s['prior_task'] or 'matched'} | {s['extra_objects']} | {s['planner']} | {s['steps']} | "
               f"{s['repr']} | {s['n_contexts']} | " + " | ".join(vals) + " |")
 
     if a.csv:
