@@ -358,8 +358,14 @@ def train(
                 pbar.update(1)
                 train_steps_current += 1
                 if train_steps_current >= num_train_steps:
+                    # Leave the epoch loop too: otherwise every remaining epoch runs one more training step, so the
+                    # run ends at num_train_steps + n_remaining_epochs and the last checkpoint gets the wrong name.
+                    stop_training = True
                     break
                 t_dataloading_start = time.perf_counter()
+
+            if stop_training:
+                break
 
             if max_steps is not None and train_steps_current == max_steps:
                 break
