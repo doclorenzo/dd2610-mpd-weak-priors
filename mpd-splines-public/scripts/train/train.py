@@ -76,8 +76,6 @@ def experiment(
     num_train_steps: int = 1_000_000,
     use_ema: bool = True,
     use_amp: bool = False,
-    use_torch_compile: bool = False,  # experimental: torch.compile on the training loss
-    torch_compile_mode: str = "default",  # 'default', 'reduce-overhead' (CUDA graphs), 'max-autotune'
     # Summary parameters
     steps_til_summary: int = 5000 if DEBUG else 20000,
     summary_class: str = "SummaryTrajectoryGeneration",
@@ -206,16 +204,6 @@ def experiment(
         raise ValueError(f"Unknown generative_model_class: {generative_model_class}")
 
     loss_fn = val_loss_fn = get_loss(loss_class=loss_class, loss_cvae_kl_weight=loss_cvae_kl_weight)
-
-    # torch.compile generates fused GPU kernels for the same math: the automated version of a hand-written
-    # CUDA (.cu) file. Most of the time per step of this small model is CPU work and kernel launches, so this
-    # is where the speedup is. Experimental: the first step is slow (compilation) and it can fail on some machines.
-    if use_torch_compile:
-        if not hasattr(torch, "compile"):
-            print("[torch.compile] this torch version has no torch.compile, training without it")
-        else:
-            loss_fn = torch.compile(loss_fn, mode=torch_compile_mode)
-            print(f"[torch.compile] enabled on the training loss (mode={torch_compile_mode})")
 
     ########################################################################
     # Summary

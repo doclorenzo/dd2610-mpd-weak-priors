@@ -60,10 +60,10 @@ def main():
     p.add_argument("--n-seeds", type=int, default=1)
     p.add_argument("--n-parallel", type=int, default=1, help="trainings run in parallel (e.g. on one GPU)")
     p.add_argument("--device", default=default_device(), help="default: cuda:0 if there is an NVIDIA GPU, else cpu")
-    p.add_argument("--torch-compile", action="store_true",
-                   help="experimental: torch.compile the training loss (fewer kernel launches per step). The first "
-                        "step is slow (compilation) and it can fail on some machines; off by default")
-    p.add_argument("--torch-compile-mode", default="default", choices=["default", "reduce-overhead", "max-autotune"])
+    p.add_argument("--batch-size", type=int, default=None,
+                   help="override the batch size of the released model (default: same as the released model). More "
+                        "samples per step means fewer steps and less Python overhead per sample, so it trains faster, "
+                        "but it is not the released recipe: compare the validation loss before you trust the model")
     p.add_argument("--wandb-mode", default="disabled", choices=["online", "offline", "disabled"])
     p.add_argument("--exp-name", default="train_2d")
     p.add_argument("--dry-run", action="store_true")
@@ -73,11 +73,6 @@ def main():
     os.chdir(TRAIN_DIR)
     sys.path.insert(0, str(TRAIN_DIR))
     from experiment_launcher import Launcher
-
-    # only sent when requested: the launcher turns every value into a command-line string
-    compile_kwargs = {}
-    if args.torch_compile:
-        compile_kwargs = {"use_torch_compile": True, "torch_compile_mode": args.torch_compile_mode}
 
     local = not args.slurm
     launcher = Launcher(
@@ -101,6 +96,8 @@ def main():
             params = {k: v for k, v in released.items() if k not in DROP}
             if args.num_train_steps is not None:
                 params["num_train_steps"] = args.num_train_steps
+            if args.batch_size is not None:
+                params["batch_size"] = args.batch_size
             if args.control_points is not None:
                 params["bspline_num_control_points_desired"] = args.control_points
             exp_keys = dict(dataset_subdir__=params.pop("dataset_subdir"),
@@ -111,7 +108,6 @@ def main():
             launcher.add_experiment(
                 **exp_keys,
                 **params,
-                **compile_kwargs,
                 device=args.device,
                 debug=False,
                 reload_data=False,
