@@ -60,6 +60,10 @@ def main():
     p.add_argument("--n-seeds", type=int, default=1)
     p.add_argument("--n-parallel", type=int, default=1, help="trainings run in parallel (e.g. on one GPU)")
     p.add_argument("--device", default=default_device(), help="default: cuda:0 if there is an NVIDIA GPU, else cpu")
+    p.add_argument("--torch-compile", action="store_true",
+                   help="experimental: torch.compile the training loss (fewer kernel launches per step). The first "
+                        "step is slow (compilation) and it can fail on some machines; off by default")
+    p.add_argument("--torch-compile-mode", default="default", choices=["default", "reduce-overhead", "max-autotune"])
     p.add_argument("--wandb-mode", default="disabled", choices=["online", "offline", "disabled"])
     p.add_argument("--exp-name", default="train_2d")
     p.add_argument("--dry-run", action="store_true")
@@ -69,6 +73,11 @@ def main():
     os.chdir(TRAIN_DIR)
     sys.path.insert(0, str(TRAIN_DIR))
     from experiment_launcher import Launcher
+
+    # only sent when requested: the launcher turns every value into a command-line string
+    compile_kwargs = {}
+    if args.torch_compile:
+        compile_kwargs = {"use_torch_compile": True, "torch_compile_mode": args.torch_compile_mode}
 
     local = not args.slurm
     launcher = Launcher(
@@ -102,6 +111,7 @@ def main():
             launcher.add_experiment(
                 **exp_keys,
                 **params,
+                **compile_kwargs,
                 device=args.device,
                 debug=False,
                 reload_data=False,

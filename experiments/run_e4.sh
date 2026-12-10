@@ -6,6 +6,7 @@
 #   SIMPLE2D_24       folder of an already trained 24-control-point model (skips step 1)
 #   N_CONTEXTS        start/goal contexts per run (default 100)
 #   PARALLEL          experiments of one part that run at the same time (default 1); they share the GPU
+#   TORCH_COMPILE     1 = torch.compile the training of step 1 (experimental, fewer kernel launches per step)
 #   E4_ARGS           extra options for every launch_e4.py call, e.g. a tiny test:
 #                     NUM_TRAIN_STEPS=20 N_CONTEXTS=2 E4_ARGS="--n-samples 10 --noise-opt-iters 5" bash experiments/run_e4.sh
 # Run it where the GPU is (inside a SLURM job): the launchers run everything here, one run after the other.
@@ -17,9 +18,11 @@ read -r -a E4_EXTRA <<< "${E4_ARGS:-}"
 
 # 1. EnvSimple2D B-spline diffusion model with 24 learnable control points, like the EnvNarrowPassageDense2D model, so
 #    that in the cross-map runs both models differ only in the map they were trained on
+COMPILE_ARG=""
+if [ "${TORCH_COMPILE:-0}" = "1" ]; then COMPILE_ARG="--torch-compile"; fi
 if [ -z "${SIMPLE2D_24:-}" ]; then
     python experiments/launch_train.py --tasks simple2d --models ddpm_bspline --control-points 24 \
-        --exp-name train_e4_simple2d_24 ${NUM_TRAIN_STEPS:+--num-train-steps "$NUM_TRAIN_STEPS"}
+        --exp-name train_e4_simple2d_24 $COMPILE_ARG ${NUM_TRAIN_STEPS:+--num-train-steps "$NUM_TRAIN_STEPS"}
     SIMPLE2D_24=$(ls -d results/train_e4_simple2d_24_*/dataset_subdir___EnvSimple2D-*/generative_model_class___GaussianDiffusionModel/parametric_trajectory_class___ParametricTrajectoryBspline/0 | tail -n 1)
 fi
 echo "24-control-point EnvSimple2D model: $SIMPLE2D_24"

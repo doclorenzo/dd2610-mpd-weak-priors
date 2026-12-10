@@ -76,9 +76,13 @@ class EMA:
         self.beta = beta
 
     def update_model_average(self, ema_model, current_model):
-        for ema_params, current_params in zip(ema_model.parameters(), current_model.parameters()):
-            old_weight, up_weight = ema_params.data, current_params.data
-            ema_params.data = self.update_average(old_weight, up_weight)
+        # Same math as old * beta + (1 - beta) * new for every parameter, but as two batched (foreach) kernels
+        # instead of one pair of kernels per parameter: this update runs every `update_ema_every` steps.
+        ema_params = list(ema_model.parameters())
+        current_params = list(current_model.parameters())
+        with torch.no_grad():
+            torch._foreach_mul_(ema_params, self.beta)
+            torch._foreach_add_(ema_params, current_params, alpha=1.0 - self.beta)
 
     def update_average(self, old, new):
         if old is None:
@@ -200,13 +204,15 @@ def train(
                         single_loss = loss.mean()
                         train_loss_batch += single_loss
 
-                    train_losses_log = {"total_loss": train_loss_batch}
-                    for loss_name, loss in train_losses_info.items():
-                        train_losses_log[loss_name] = to_numpy(loss).mean().item()
-
                 ####################################################################################################
                 # SUMMARY
                 if train_steps_current % steps_til_summary == 0:
+                    # The losses are logged only here: to_numpy(...).item() waits for the GPU, and doing it on every
+                    # step stops the CPU from running ahead of the GPU (this model is small, so that wait dominates).
+                    train_losses_log = {"total_loss": train_loss_batch.item()}
+                    for loss_name, loss in train_losses_info.items():
+                        train_losses_log[loss_name] = to_numpy(loss).mean().item()
+
                     # TRAINING
                     print(f"\n-----------------------------------------")
                     print(f"train_steps_current: {train_steps_current}")
